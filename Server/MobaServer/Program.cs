@@ -2,6 +2,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Numerics;
 using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -14,6 +15,7 @@ class Program
     {
         EventBasedNetListener listener = new EventBasedNetListener();
         var server = new NetManager(listener);
+        var netPacketProcessor = new NetPacketProcessor();
 
         if (!server.Start(9050))
         {
@@ -96,17 +98,45 @@ class Program
             return;
         }
 
-        try
-        {
-            // Must match sender write order: writer.Put("...")
-            string message = reader.GetString();
+        // Get byte stream from reader
+        byte[] data = reader.GetRemainingBytes();
 
-            Console.WriteLine(
-                $"Received from {peer.Address} on channel {channelNumber} ({deliveryMethod}): {message}");
-        }
-        finally
+        // Process the received data depending on type
+        switch(data[0]) // Assuming the first byte indicates the type of message
         {
-            reader.Recycle();
+            case 1: // Example: Player movement
+                HandlePlayerMovement(peer, data);
+                break;
+            case 2: // Example: Player action
+                PrintMessage(peer, data);
+                break;
+            default:
+                Console.WriteLine($"Unknown data type received from {peer.Address}");
+                break;
         }
+    }
+
+    private static void HandlePlayerMovement(NetPeer peer, byte[] data)
+    {
+        // Handle player movement data
+        Vector2 goalLocation = new Vector2(BitConverter.ToSingle(data, 1), BitConverter.ToSingle(data, 5));
+        SendLocationToClient(peer, goalLocation);
+
+    }
+
+    private static void SendLocationToClient(NetPeer peer, Vector2 goalLocation)
+    {
+        // Create a packet to send back to the client
+        NetDataWriter writer = new NetDataWriter();
+        writer.Put((byte)1); // Message type for location update
+        writer.Put(goalLocation.X);
+        writer.Put(goalLocation.Y);
+        peer.Send(writer, DeliveryMethod.ReliableOrdered);
+    }
+
+    private static void PrintMessage(NetPeer peer, byte[] data)
+    {
+        string message = System.Text.Encoding.UTF8.GetString(data, 1, data.Length - 1); // Assuming the first byte is the type
+        Console.WriteLine($"Message from {peer.Address}: {message}");
     }
 }

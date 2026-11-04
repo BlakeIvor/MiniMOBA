@@ -9,6 +9,9 @@ using LiteNetLib.Utils;
 
 public class NetworkClient : MonoBehaviour
 {
+    public static NetworkClient Instance { get; private set; } // Singleton instance
+    int clientId = 0; // Unique identifier for the client
+
     private EventBasedNetListener netListener;
     private NetManager netManager;
     private NetPeer serverPeer;
@@ -16,9 +19,20 @@ public class NetworkClient : MonoBehaviour
     private IPAddress serverAddress;
 
     private int port = 9050; // Port number for the server
+    [SerializeField]private PlayerController playerController;
 
     void Start()
     {
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject); // Ensure only one instance exists
+            return;
+        }
+
         serverAddress = IPAddress.Loopback; // Use loopback address for localhost testing
 
         AddNetListeners();
@@ -44,6 +58,24 @@ public class NetworkClient : MonoBehaviour
             Debug.LogWarning($"Disconnected: {info.Reason}");
         };
 
+        netListener.NetworkReceiveEvent += (fromPeer, dataReader, channelNumber, deliveryMethod) =>
+        {
+            byte messageType = dataReader.GetByte();
+            switch (messageType)
+            {
+                case 1: // Location update
+                    float x = dataReader.GetFloat();
+                    float y = dataReader.GetFloat();
+                    Debug.Log($"Received location update from server: ({x}, {y})");
+                    // Update the player's position
+                    playerController.MovePlayer(x, y);
+                    break;
+                default:
+                    Debug.LogWarning($"Unknown message type received: {messageType}");
+                    break;
+            }
+        };
+
         netManager = new NetManager(netListener);
         netManager.Start();
     }
@@ -51,17 +83,6 @@ public class NetworkClient : MonoBehaviour
     // Update is called once per frame
     void Update()
     {
-        if (Keyboard.current != null &&
-            Keyboard.current.wKey.wasPressedThisFrame &&
-            serverPeer != null &&
-            serverPeer.ConnectionState == ConnectionState.Connected)
-        {
-            var writer = new NetDataWriter();
-            writer.Put("Hello from client! The client has sent a w key press.");
-            serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
-            Debug.Log("Sent W-key message to server peer.");
-        }
-
         netManager.PollEvents();
     }
 
@@ -80,5 +101,16 @@ public class NetworkClient : MonoBehaviour
         {
             Debug.LogError("Failed to start the client.");
         }
+    }
+
+    // Method to send mouse input data to the server
+    public void SendMouseInput(float x, float y)
+    {
+        // Implementation for sending mouse input data to the server
+        NetDataWriter writer = new NetDataWriter();
+        writer.Put((byte)1); // Message type for location update
+        writer.Put(x);
+        writer.Put(y);
+        serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 }
