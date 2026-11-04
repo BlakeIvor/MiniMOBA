@@ -65,6 +65,11 @@ class Program
         {
             Console.WriteLine($"Client disconnected: {peer.Address}, Reason: {reason}");
         };
+
+        listener.NetworkReceiveEvent += (peer, reader, channelNumber, deliveryMethod) =>
+        {
+            OnDataReceived(peer, reader, channelNumber, deliveryMethod);
+        };
     }
 
     // Client Connection Handling
@@ -83,8 +88,25 @@ class Program
     }
 
     // Data Reception Handling
-    private static void OnDataReceived(NetPeer peer, NetPacketReader reader, DeliveryMethod deliveryMethod)
+    private static void OnDataReceived(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
     {
-        // Handle data received from the client
+        if (reader == null)
+        {
+            Console.WriteLine("Received null data from client.");
+            return;
+        }
+
+        try
+        {
+            // Must match sender write order: writer.Put("...")
+            string message = reader.GetString();
+
+            Console.WriteLine(
+                $"Received from {peer.Address} on channel {channelNumber} ({deliveryMethod}): {message}");
+        }
+        finally
+        {
+            reader.Recycle();
+        }
     }
 }
