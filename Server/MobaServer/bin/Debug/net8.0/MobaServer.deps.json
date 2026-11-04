@@ -1,0 +1,41 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v8.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v8.0": {
+      "MobaServer/1.0.0": {
+        "dependencies": {
+          "LiteNetLib": "2.1.5"
+        },
+        "runtime": {
+          "MobaServer.dll": {}
+        }
+      },
+      "LiteNetLib/2.1.5": {
+        "runtime": {
+          "lib/net8.0/LiteNetLib.dll": {
+            "assemblyVersion": "2.1.5.0",
+            "fileVersion": "2.1.5.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "MobaServer/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "LiteNetLib/2.1.5": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-inIiisoxrbxLgTPeKDzkfdEVuQuITo/cCdZYrNs0iUNTlg1AnnTi2orYqHL5Dqz0yo5qeOX5zvywh0RIUi675g==",
+      "path": "litenetlib/2.1.5",
+      "hashPath": "litenetlib.2.1.5.nupkg.sha512"
+    }
+  }
+}
