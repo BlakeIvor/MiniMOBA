@@ -1,142 +1,236 @@
-﻿using System;
-using System.Collections;
-using System.Collections.Concurrent;
-using System.Diagnostics;
-using System.Numerics;
+﻿
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
-using MobaShared;
 
-
-class Program
+internal enum MessageType : byte
 {
-    static void Main(string[] args)
-    {
-        EventBasedNetListener listener = new EventBasedNetListener();
-        var server = new NetManager(listener);
-        var netPacketProcessor = new NetPacketProcessor();
+    RegisterRequest = 0,
+    RegisterAcknowledge = 1,
+    PlayerSpawn = 2,
+    PlayerMovement = 3,
+    GameStateUpdate = 4
+}
 
-        if (!server.Start(9050))
+internal static class Program
+{
+    private const int ServerPort = 9050;
+    private const string ConnectKey = "TestClient";
+
+    private static bool gameActive;
+    private static int nextPlayerId = 1;
+
+    private static readonly Dictionary<NetPeer, int> peerToPlayerId = new Dictionary<NetPeer, int>();
+    private static readonly Dictionary<int, NetPeer> playerIdToPeer = new Dictionary<int, NetPeer>();
+
+    private static void Main(string[] args)
+    {
+        var listener = new EventBasedNetListener();
+        var server = new NetManager(listener);
+
+        if (!server.Start(ServerPort))
         {
             Console.WriteLine("Failed to start server.");
             return;
         }
 
-
         Console.WriteLine("==================================================");
         Console.WriteLine("  Mini-MOBA Standalone Server Running on Port 9050 ");
         Console.WriteLine("==================================================");
 
-        // Initialize Event Listeners
         InitializeEventListeners(listener);
 
-        // Main server loop
-        MainEventLoop(server);
-
-    }
-
-    // Contains the main event loop for the server, including polling for events and processing them.
-    private static void MainEventLoop(NetManager server)
-    {
         while (true)
         {
-            // Poll for events
             server.PollEvents();
-            // Sleep to reduce CPU usage
             Thread.Sleep(15);
         }
     }
 
-    // Initialize Event Listeners
     private static void InitializeEventListeners(EventBasedNetListener listener)
     {
-        // Client Connection Request Handling
-        listener.ConnectionRequestEvent += (request) => {
-            OnClientConnectionRequest(request);
+        listener.ConnectionRequestEvent += request =>
+        {
+            if (gameActive)
+            {
+                request.Reject();
+                return;
+            }
+
+            request.AcceptIfKey(ConnectKey);
         };
 
-        // Client successfully connected
-        listener.PeerConnectedEvent += (peer) =>
+        listener.PeerConnectedEvent += peer =>
         {
             Console.WriteLine($"Client connected: {peer.Address}");
         };
 
-        // Client disconnection handling
         listener.PeerDisconnectedEvent += (peer, reason) =>
         {
-            Console.WriteLine($"Client disconnected: {peer.Address}, Reason: {reason}");
+            if (peerToPlayerId.TryGetValue(peer, out var playerId))
+            {
+                peerToPlayerId.Remove(peer);
+                playerIdToPeer.Remove(playerId);
+                Console.WriteLine($"Player {playerId} disconnected: {reason.Reason}");
+            }
+            else
+            {
+                Console.WriteLine($"Client disconnected: {peer.Address}, Reason: {reason.Reason}");
+            }
         };
 
         listener.NetworkReceiveEvent += (peer, reader, channelNumber, deliveryMethod) =>
         {
-            OnDataReceived(peer, reader, channelNumber, deliveryMethod);
+            try
+            {
+                OnDataReceived(peer, reader);
+            }
+            finally
+            {
+                reader.Recycle();
+            }
         };
     }
 
-    // Client Connection Handling
-    private static bool OnClientConnectionRequest(ConnectionRequest request)
+    private static void OnDataReceived(NetPeer peer, NetPacketReader reader)
     {
-        // Handle client connection attempt
-        request.Accept(); // Accept the connection
-
-        return true; // Return true to accept the connection
-    }
-
-    // Client Disconnect Handling
-    private static void OnClientDisconnect(NetPeer peer)
-    {
-        // Handle client disconnection
-    }
-
-    // Data Reception Handling
-    private static void OnDataReceived(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
-    {
-        if (reader == null)
+        if (reader.AvailableBytes < 1)
         {
-            Console.WriteLine("Received null data from client.");
+            Console.WriteLine("Received malformed packet with no message type.");
             return;
         }
 
-        // Get byte stream from reader
-        byte[] data = reader.GetRemainingBytes();
+        var messageType = (MessageType)reader.GetByte();
 
-        // Process the received data depending on type
-        switch(data[0]) // Assuming the first byte indicates the type of message
+        switch (messageType)
         {
-            case 1: // Example: Player movement
-                HandlePlayerMovement(peer, data);
+            case MessageType.RegisterRequest:
+                HandleRegisterRequest(peer);
                 break;
-            case 2: // Example: Player action
-                PrintMessage(peer, data);
+
+            case MessageType.PlayerMovement:
+                HandlePlayerMovement(peer, reader);
                 break;
+
+            case MessageType.GameStateUpdate:
+                HandleGameStateUpdate(peer, reader);
+                break;
+
             default:
-                Console.WriteLine($"Unknown data type received from {peer.Address}");
+                Console.WriteLine($"Unknown data type {messageType} from {peer.Address}");
                 break;
         }
     }
 
-    private static void HandlePlayerMovement(NetPeer peer, byte[] data)
+    private static void HandleRegisterRequest(NetPeer peer)
     {
-        // Handle player movement data
-        Vector2 goalLocation = new Vector2(BitConverter.ToSingle(data, 1), BitConverter.ToSingle(data, 5));
-        SendLocationToClient(peer, goalLocation);
+        if (peerToPlayerId.ContainsKey(peer))
+        {
+            SendRegisterAcknowledge(peer, peerToPlayerId[peer]);
+            return;
+        }
 
+        int playerId = nextPlayerId++;
+
+        var existingPlayerIds = new List<int>(playerIdToPeer.Keys);
+
+        peerToPlayerId[peer] = playerId;
+        playerIdToPeer[playerId] = peer;
+
+        SendRegisterAcknowledge(peer, playerId);
+
+        for (int i = 0; i < existingPlayerIds.Count; i++)
+        {
+            SendPlayerSpawn(peer, existingPlayerIds[i]);
+        }
+
+        BroadcastPlayerSpawn(playerId);
+
+        Console.WriteLine($"Player registered: {playerId}. Total players: {playerIdToPeer.Count}");
     }
 
-    private static void SendLocationToClient(NetPeer peer, Vector2 goalLocation)
+    private static void SendRegisterAcknowledge(NetPeer peer, int playerId)
     {
-        // Create a packet to send back to the client
-        NetDataWriter writer = new NetDataWriter();
-        writer.Put((byte)1); // Message type for location update
-        writer.Put(goalLocation.X);
-        writer.Put(goalLocation.Y);
+        var writer = new NetDataWriter();
+        writer.Put((byte)MessageType.RegisterAcknowledge);
+        writer.Put(playerId);
         peer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
-    private static void PrintMessage(NetPeer peer, byte[] data)
+    private static void SendPlayerSpawn(NetPeer targetPeer, int playerId)
     {
-        string message = System.Text.Encoding.UTF8.GetString(data, 1, data.Length - 1); // Assuming the first byte is the type
-        Console.WriteLine($"Message from {peer.Address}: {message}");
+        var writer = new NetDataWriter();
+        writer.Put((byte)MessageType.PlayerSpawn);
+        writer.Put(playerId);
+        targetPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+    }
+
+    private static void BroadcastPlayerSpawn(int playerId)
+    {
+        foreach (var peer in playerIdToPeer.Values)
+        {
+            SendPlayerSpawn(peer, playerId);
+        }
+    }
+
+    private static void HandlePlayerMovement(NetPeer peer, NetPacketReader reader)
+    {
+        if (!gameActive) return;
+
+        if (!peerToPlayerId.TryGetValue(peer, out var mappedPlayerId))
+            return;
+
+        // int playerId + float x + float y
+        if (reader.AvailableBytes < sizeof(int) + sizeof(float) + sizeof(float))
+            return;
+
+        int sentPlayerId = reader.GetInt();
+        float x = reader.GetFloat();
+        float y = reader.GetFloat();
+
+        // Prevent spoofing / mismatch
+        if (sentPlayerId != mappedPlayerId)
+            return;
+
+        var writer = new NetDataWriter();
+        writer.Put((byte)MessageType.PlayerMovement);
+        writer.Put(mappedPlayerId);
+        writer.Put(x);
+        writer.Put(y);
+
+        foreach (var targetPeer in playerIdToPeer.Values)
+            targetPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+    }
+
+    private static void HandleGameStateUpdate(NetPeer peer, NetPacketReader reader)
+    {
+        if (!peerToPlayerId.TryGetValue(peer, out var playerId))
+        {
+            Console.WriteLine($"Game state update ignored from unregistered peer {peer.Address}");
+            return;
+        }
+
+        if (reader.AvailableBytes < sizeof(int))
+        {
+            Console.WriteLine($"Malformed game state packet from player {playerId}");
+            return;
+        }
+
+        int gameState = reader.GetInt();
+
+        gameActive = gameState == 0;
+
+        var writer = new NetDataWriter();
+        writer.Put((byte)MessageType.GameStateUpdate);
+        writer.Put(gameState);
+
+        foreach (var targetPeer in playerIdToPeer.Values)
+        {
+            targetPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        Console.WriteLine($"Game state updated to {gameState} by player {playerId}");
     }
 }

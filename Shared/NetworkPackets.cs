@@ -20,8 +20,8 @@ namespace MobaShared
     // Packet sent from Client to Server
     public struct PlayerInputPacket
     {
-        public float HorizontalInput;
-        public float VerticalInput;
+        public float goalPositionX;
+        public float goalPositionY;
     }
 
     // Data structure for an individual player's state

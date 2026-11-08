@@ -2,17 +2,36 @@ using UnityEngine;
 
 public class PlayerController : MonoBehaviour
 {
-    [SerializeField] Transform playerTransform; // Reference to the player's transform
+    public int playerID;
+
+    private void Awake()
+    {
+        GetComponent<SpriteRenderer>().color = Random.ColorHSV(); // Assign a random color to the player sprite
+    }
+
+    private void OnDestroy()
+    {
+        if (GameController.Instance != null)
+        {
+            GameController.Instance.RemovePlayer(this);
+        }
+    }
 
     public void MovePlayer(Vector2 targetPosition)
     {
         // Move the player to the target position
-        playerTransform.position = targetPosition;
+        transform.position = targetPosition;
     }
 
     public void MovePlayer(float x, float y)
     {
         // Move the player to the target position
-        playerTransform.position = new Vector2(x, y);
+        transform.position = new Vector2(x, y);
+    }
+
+    public void SetPlayerId(int newPlayerId)
+    {
+        // Implementation for setting the player's ID
+        playerID = newPlayerId;
     }
 }
