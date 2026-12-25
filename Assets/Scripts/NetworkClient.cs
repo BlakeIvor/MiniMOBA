@@ -3,16 +3,11 @@ using System.Net;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using UnityEngine;
+using MobaShared;
 
 public class NetworkClient : MonoBehaviour
 {
     public static NetworkClient Instance { get; private set; }
-
-    private const byte RegisterRequestMessageType = 0;
-    private const byte RegisterAcknowledgeMessageType = 1;
-    private const byte PlayerSpawnMessageType = 2;
-    private const byte PlayerMovementMessageType = 3;
-    private const byte GameStateMessageType = 4;
 
     private EventBasedNetListener netListener;
     private NetManager netManager;
@@ -25,7 +20,11 @@ public class NetworkClient : MonoBehaviour
     public bool IsRegistered => localPlayerId >= 0;
     public int LocalPlayerId => localPlayerId;
 
-    [SerializeField] private int port = 9050;
+    [SerializeField] private int port = 9050; // Matchmaker port
+
+    [Header("Login (development)")]
+    [SerializeField] private string username = ""; // Left empty = random name
+    [SerializeField] private string password = "dev";
 
     private void Start()
     {
@@ -40,6 +39,11 @@ public class NetworkClient : MonoBehaviour
         }
 
         serverAddress = IPAddress.Loopback;
+
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            username = "Player-" + System.Guid.NewGuid().ToString("N").Substring(0, 6);
+        }
 
         AddNetListeners();
         ConnectToServer();
@@ -65,8 +69,16 @@ public class NetworkClient : MonoBehaviour
         netListener.PeerConnectedEvent += peer =>
         {
             serverPeer = peer;
-            Debug.Log($"Connected to server: {peer.Address}");
-            RegisterClient();
+            Debug.Log($"Connected to server: {peer.Address}:{peer.Port}");
+
+            if (peer.Port == port)
+            {
+                Login();
+            }
+            else
+            {
+                RegisterClient();
+            }
         };
 
         netListener.PeerDisconnectedEvent += (peer, info) =>
@@ -76,7 +88,7 @@ public class NetworkClient : MonoBehaviour
                 serverPeer = null;
             }
 
-            Debug.LogWarning($"Disconnected: {info.Reason}");
+            Debug.Log($"Disconnected from port {peer.Port}: {info.Reason}");
         };
 
         netListener.NetworkReceiveEvent += (fromPeer, dataReader, channelNumber, deliveryMethod) =>
@@ -87,21 +99,27 @@ public class NetworkClient : MonoBehaviour
                 return;
             }
 
-            byte messageType = dataReader.GetByte();
+            MessageType messageType = (MessageType)dataReader.GetByte();
 
             switch (messageType)
             {
-                case RegisterAcknowledgeMessageType:
+                case MessageType.RegisterAcknowledge:
                     HandleRegisterAcknowledgeMessage(dataReader);
                     break;
-                case PlayerSpawnMessageType:
+                case MessageType.PlayerSpawn:
                     HandlePlayerSpawnMessage(dataReader);
                     break;
-                case PlayerMovementMessageType:
+                case MessageType.PlayerMovement:
                     HandleLocationMessage(dataReader);
                     break;
-                case GameStateMessageType:
+                case MessageType.GameStateUpdate:
                     HandleGameStateMessage(dataReader);
+                    break;
+                case MessageType.LoginFailed:
+                    Debug.LogError($"Login failed: {dataReader.GetString()}");
+                    break;
+                case MessageType.MatchFound:
+                    HandleMatchFoundMessage(fromPeer, dataReader);
                     break;
                 default:
                     Debug.LogWarning($"Unknown message type received: {messageType}");
@@ -127,12 +145,38 @@ public class NetworkClient : MonoBehaviour
 
         if (netManager.IsRunning)
         {
-            Debug.Log("Client is running and attempting to connect to the server.");
+            Debug.Log("Client is running and attempting to connect to the matchmaker.");
         }
         else
         {
             Debug.LogError("Failed to start the client.");
         }
+    }
+
+    private void Login()
+    {
+        if (!IsConnected())
+        {
+            return;
+        }
+
+        NetDataWriter writer = new NetDataWriter();
+        writer.Put((byte)MessageType.LoginRequest);
+        writer.Put(username);
+        writer.Put(password);
+        serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+        Debug.Log($"Login sent for {username}. Waiting for a match.");
+    }
+
+    private void HandleMatchFoundMessage(NetPeer matchmaker, NetDataReader dataReader)
+    {
+        int gamePort = dataReader.GetInt();
+        string ticket = dataReader.GetString();
+
+        serverPeer = null;
+        netManager.DisconnectPeer(matchmaker);
+        netManager.Connect(new IPEndPoint(serverAddress, gamePort), ticket);
+        Debug.Log($"Match found. Joining game server on port {gamePort}.");
     }
 
     private void RegisterClient()
@@ -143,7 +187,7 @@ public class NetworkClient : MonoBehaviour
         }
 
         NetDataWriter writer = new NetDataWriter();
-        writer.Put(RegisterRequestMessageType);
+        writer.Put((byte)MessageType.RegisterRequest);
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
         Debug.Log("Client registration sent.");
     }
@@ -269,7 +313,7 @@ public class NetworkClient : MonoBehaviour
         }
 
         NetDataWriter writer = new NetDataWriter();
-        writer.Put(PlayerMovementMessageType);
+        writer.Put((byte)MessageType.PlayerMovement);
         writer.Put(localPlayerId);
         writer.Put(x);
         writer.Put(y);
@@ -284,7 +328,7 @@ public class NetworkClient : MonoBehaviour
         }
 
         NetDataWriter writer = new NetDataWriter();
-        writer.Put(GameStateMessageType);
+        writer.Put((byte)MessageType.GameStateUpdate);
         writer.Put(gameState);
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }

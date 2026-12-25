@@ -1,0 +1,6 @@
+{
+  "name": "com.minimoba.shared",
+  "version": "1.0.0",
+  "displayName": "MiniMOBA Shared",
+  "description": "Network protocol shared by the Unity client and the headless server."
+}
