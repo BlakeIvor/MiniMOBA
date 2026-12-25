@@ -1,5 +1,11 @@
 {
   "dependencies": {
+    "com.minimoba.shared": {
+      "version": "file:../Shared",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
     "com.unity.2d.animation": {
       "version": "13.0.6",
       "depth": 0,
