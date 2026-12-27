@@ -18,15 +18,17 @@ public sealed class Matchmaker
 
     private readonly IAuthenticator authenticator;
     private readonly int matchSize;
+    private readonly NavMap map;
 
     private readonly Dictionary<NetPeer, string> authenticated = new();
     private readonly List<NetPeer> queue = new();
     private readonly Dictionary<int, GameServer> matches = new(); // keyed by port
 
-    public Matchmaker(IAuthenticator authenticator, int matchSize)
+    public Matchmaker(IAuthenticator authenticator, int matchSize, NavMap map)
     {
         this.authenticator = authenticator;
         this.matchSize = matchSize;
+        this.map = map;
     }
 
     public void Run()
@@ -133,7 +135,7 @@ public sealed class Matchmaker
                 ticketByPeer[player] = ticket;
             }
 
-            var match = new GameServer(port, tickets);
+            var match = new GameServer(port, tickets, map);
             if (!match.Start())
             {
                 Console.WriteLine($"Could not open game port {port}, trying the next one.");
