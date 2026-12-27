@@ -12,7 +12,14 @@
     <Compile Include="..\..\Shared\**\*.cs" Link="Shared\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- Maps baked from Unity (MiniMOBA > Bake Walkable Map) -->
   <ItemGroup>
+    <None Include="..\..\Shared\Maps\*.json" Link="Maps\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotRecast.Detour" Version="2026.3.1" />
+    <PackageReference Include="DotRecast.Recast" Version="2026.3.1" />
     <PackageReference Include="LiteNetLib" Version="2.1.5" />
   </ItemGroup>
   

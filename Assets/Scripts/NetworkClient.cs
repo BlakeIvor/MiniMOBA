@@ -20,6 +20,17 @@ public class NetworkClient : MonoBehaviour
     public bool IsRegistered => localPlayerId >= 0;
     public int LocalPlayerId => localPlayerId;
 
+    // Players are drawn this far in the past so there is usually a newer position to blend towards.
+    private const float InterpolationDelayMs = 100f;
+
+    private bool hasServerClock;
+    private double serverClockOffsetMs; // Server match time minus local time
+
+    /// <summary>Match time, in server milliseconds, at which players should be drawn.</summary>
+    public float RenderTimeMs => (float)(LocalTimeMs + serverClockOffsetMs - InterpolationDelayMs);
+
+    private static double LocalTimeMs => Time.realtimeSinceStartupAsDouble * 1000.0;
+
     [SerializeField] private int port = 9050; // Matchmaker port
 
     [Header("Login (development)")]
@@ -211,7 +222,7 @@ public class NetworkClient : MonoBehaviour
 
     private void HandleLocationMessage(NetDataReader dataReader)
     {
-        int requiredBytes = sizeof(int) + sizeof(float) + sizeof(float);
+        int requiredBytes = sizeof(int) + sizeof(float) + sizeof(float) + sizeof(int);
         if (dataReader.AvailableBytes < requiredBytes)
         {
             Debug.LogWarning("Received malformed location packet.");
@@ -221,6 +232,8 @@ public class NetworkClient : MonoBehaviour
         int playerId = dataReader.GetInt();
         float x = dataReader.GetFloat();
         float y = dataReader.GetFloat();
+        int serverTimeMs = dataReader.GetInt();
+        UpdateServerClock(serverTimeMs);
 
         if (GameController.Instance == null)
         {
@@ -229,11 +242,20 @@ public class NetworkClient : MonoBehaviour
 
         if (GameController.Instance.TryGetPlayerById(playerId, out PlayerController player))
         {
-            player.MovePlayer(x, y);
+            player.MovePlayer(x, y, serverTimeMs);
             return;
         }
 
         Debug.LogWarning($"Location update for unknown player {playerId}.");
+    }
+
+    private void UpdateServerClock(int serverTimeMs)
+    {
+        double offset = serverTimeMs - LocalTimeMs;
+
+        // Average out network jitter so it does not show up as uneven movement.
+        serverClockOffsetMs = hasServerClock ? serverClockOffsetMs + (offset - serverClockOffsetMs) * 0.1 : offset;
+        hasServerClock = true;
     }
 
     private void HandlePlayerSpawnMessage(NetDataReader dataReader)
@@ -253,6 +275,7 @@ public class NetworkClient : MonoBehaviour
         if (dataReader.AvailableBytes >= sizeof(int))
         {
             localPlayerId = dataReader.GetInt();
+            hasServerClock = false; // Each match has its own clock
             Debug.Log($"Registration acknowledged. Local player ID: {localPlayerId}");
             QueueOrSpawnPlayer(localPlayerId);
         }

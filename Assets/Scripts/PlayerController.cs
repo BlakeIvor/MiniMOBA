@@ -4,6 +4,8 @@ public class PlayerController : MonoBehaviour
 {
     public int playerID;
 
+    private readonly PositionInterpolator interpolator = new PositionInterpolator();
+
     private void Awake()
     {
         GetComponent<SpriteRenderer>().color = Random.ColorHSV(); // Assign a random color to the player sprite
@@ -17,15 +19,27 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    public void MovePlayer(Vector2 targetPosition)
+    /// <summary>
+    /// Queues a server position. The first one is applied at once; later ones are blended in Update.
+    /// </summary>
+    public void MovePlayer(float x, float y, float serverTimeMs)
     {
-        // Move the player to the target position
-        transform.position = targetPosition;
+        if (!interpolator.HasPosition)
+        {
+            transform.position = new Vector2(x, y);
+        }
+
+        interpolator.Add(x, y, serverTimeMs);
     }
 
-    public void MovePlayer(float x, float y)
+    private void Update()
     {
-        // Move the player to the target position
+        if (!interpolator.HasPosition || NetworkClient.Instance == null)
+        {
+            return;
+        }
+
+        interpolator.Sample(NetworkClient.Instance.RenderTimeMs, out float x, out float y);
         transform.position = new Vector2(x, y);
     }
 

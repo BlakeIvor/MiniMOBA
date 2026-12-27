@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Numerics;
 using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -12,7 +11,7 @@ using MobaShared;
 /// </summary>
 public sealed class GameServer
 {
-    private const int UpdateIntervalMs = 100;
+    private const int UpdateIntervalMs = 50;
     private const int JoinTimeoutMs = 10000;
     private const bool EnablePathLogging = true;
 
@@ -23,7 +22,7 @@ public sealed class GameServer
     private readonly EventBasedNetListener listener = new();
     private readonly NetManager server;
     private readonly Thread thread;
-    private readonly WorldGrid worldGrid = new();
+    private readonly Pathfinder pathfinder;
 
     private bool gameActive;
     private int nextPlayerId = 1;
@@ -36,11 +35,12 @@ public sealed class GameServer
 
     public bool IsFinished => !thread.IsAlive;
 
-    public GameServer(int port, Dictionary<string, string> tickets)
+    public GameServer(int port, Dictionary<string, string> tickets, NavMap map)
     {
         this.port = port;
         unusedTickets = tickets;
         expectedPlayers = tickets.Count;
+        pathfinder = new Pathfinder(map);
         server = new NetManager(listener);
         thread = new Thread(Run) { IsBackground = true, Name = $"Match-{port}" };
     }
@@ -184,7 +184,7 @@ public sealed class GameServer
         playerIdToPeer[playerId] = peer;
 
         NetVector2 spawnPosition = GetDefaultSpawnPosition();
-        playerIdToData[playerId] = new PlayerData(spawnPosition, spawnPosition);
+        playerIdToData[playerId] = new PlayerData(spawnPosition);
 
         SendRegisterAcknowledge(peer, playerId);
 
@@ -219,13 +219,14 @@ public sealed class GameServer
         target.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
-    private static void SendPlayerPosition(NetPeer target, int playerId, NetVector2 position)
+    private void SendPlayerPosition(NetPeer target, int playerId, NetVector2 position)
     {
         var writer = new NetDataWriter();
         writer.Put((byte)MessageType.PlayerMovement);
         writer.Put(playerId);
         writer.Put(position.X);
         writer.Put(position.Y);
+        writer.Put((int)(Environment.TickCount64 - startedAtMs)); // Lets clients space positions evenly
         target.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
@@ -254,24 +255,24 @@ public sealed class GameServer
         float x = reader.GetFloat();
         float y = reader.GetFloat();
 
+        // NaN or infinity would break pathfinding
+        if (!float.IsFinite(x) || !float.IsFinite(y))
+        {
+            return;
+        }
+
         // Prevent spoofing / mismatch
         if (sentPlayerId != playerId || !playerIdToData.TryGetValue(playerId, out PlayerData? playerData))
         {
             return;
         }
 
-        NetVector2 startPosition = playerData.CurrentPosition;
-        NetVector2 requestedGoal = new NetVector2(x, y);
-
-        playerData.CalculateNewPath(startPosition, requestedGoal, worldGrid);
+        bool found = pathfinder.TryFindPath(playerData.CurrentPosition, new NetVector2(x, y), playerData.Path);
+        playerData.StartPath();
 
         if (EnablePathLogging)
         {
-            Vector2 startGrid = worldGrid.GetClosestGridCell(startPosition);
-            Vector2 goalGrid = worldGrid.GetClosestGridCell(requestedGoal);
-            Log($"[PATH] Player {playerId} request world({x:0.###},{y:0.###}) " +
-                $"startGrid({startGrid.X},{startGrid.Y}) goalGrid({goalGrid.X},{goalGrid.Y}) " +
-                $"found={playerData.LastPathFound} checkpoints={playerData.PathCheckpointCount}");
+            Log($"[PATH] Player {playerId} request ({x:0.###},{y:0.###}) found={found} corners={playerData.Path.Count}");
         }
     }
 
@@ -320,20 +321,10 @@ public sealed class GameServer
             }
 
             BroadcastPlayerPosition(playerId, playerData.CurrentPosition);
-
-            if (EnablePathLogging)
-            {
-                Log($"[PATH] Player {playerId} moved to ({playerData.CurrentPosition.X:0.###},{playerData.CurrentPosition.Y:0.###}), " +
-                    $"remaining checkpoints={playerData.PathCheckpointCount}");
-            }
         }
     }
 
-    private NetVector2 GetDefaultSpawnPosition()
-    {
-        Vector2 closest = worldGrid.GetClosestPosition(0, 0);
-        return new NetVector2(closest.X, closest.Y);
-    }
+    private NetVector2 GetDefaultSpawnPosition() => pathfinder.GetNearestWalkable(new NetVector2(0, 0));
 
     private void Log(string message) => Console.WriteLine($"[Match {port}] {message}");
 }
