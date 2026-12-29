@@ -12,10 +12,12 @@ namespace MobaShared
         MatchFound = 7,          // matchmaker -> client: port, ticket
         SetReady = 8,            // client -> match: ready
         LobbyState = 9,          // match -> client: countdown ms left (-1 = none), player count, then id, name, team, ready each
-        PlayerStats = 10,        // match -> client: player id, health, max health, mana, max mana
-        PlayerDied = 11,         // match -> client: player id
+        UnitStats = 10,          // match -> client: unit id, health, max health, mana, max mana
+        UnitDied = 11,           // match -> client: unit id
         PlayerLeft = 12,         // match -> client: player id
-        DebugHurtSelf = 13       // client -> match. Testing aid, see GameServer.EnableDebugCommands
+        AttackUnit = 13,         // client -> match: target unit id
+        TowerSpawn = 14,         // match -> client: unit id, team, x, y
+        ProjectileFired = 15     // match -> client: attacker unit id, target unit id, travel ms
     }
 
     public enum Team : byte

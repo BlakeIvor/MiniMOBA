@@ -4,7 +4,7 @@ using UnityEngine.UI;
 
 /// <summary>
 /// Health and mana bars drawn above a unit, each with its number. Builds its own UI, so it only
-/// needs adding to a prefab.
+/// needs adding to a prefab. The unit's own scale and rotation do not affect the bars.
 /// </summary>
 public class OverheadBars : MonoBehaviour
 {
@@ -14,6 +14,7 @@ public class OverheadBars : MonoBehaviour
     [SerializeField] private float heightAboveUnit = 0.95f;
     [SerializeField] private Vector2 barSize = new Vector2(1.5f, 0.2f);
     [SerializeField] private float gap = 0.03f;
+    [SerializeField] private bool showMana = true;
 
     [Header("Colors")]
     [SerializeField] private Color healthColor = new Color(0.2f, 0.7f, 0.25f);
@@ -34,22 +35,32 @@ public class OverheadBars : MonoBehaviour
     {
         root = new GameObject("OverheadBars", typeof(Canvas));
         root.transform.SetParent(transform, false);
-        root.transform.localPosition = new Vector3(0f, heightAboveUnit, 0f);
-        root.transform.localScale = Vector3.one / PixelsPerUnit;
+        root.transform.SetPositionAndRotation(transform.position + Vector3.up * heightAboveUnit, Quaternion.identity);
+        Vector3 unitScale = transform.lossyScale;
+        root.transform.localScale = new Vector3(1f / unitScale.x, 1f / unitScale.y, 1f / unitScale.z) / PixelsPerUnit;
 
         Canvas canvas = root.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
         canvas.additionalShaderChannels = AdditionalCanvasShaderChannels.TexCoord1; // Needed by TextMeshPro
         canvas.sortingOrder = 100; // Above every unit
 
-        float offset = (barSize.y + gap) / 2f;
+        float offset = showMana ? (barSize.y + gap) / 2f : 0f;
         health = CreateBar("Health", offset, healthColor);
-        mana = CreateBar("Mana", -offset, manaColor);
+        if (showMana)
+        {
+            mana = CreateBar("Mana", -offset, manaColor);
+        }
     }
 
     public void SetHealth(int current, int max) => SetBar(health, current, max);
 
-    public void SetMana(int current, int max) => SetBar(mana, current, max);
+    public void SetMana(int current, int max)
+    {
+        if (showMana)
+        {
+            SetBar(mana, current, max);
+        }
+    }
 
     public void SetVisible(bool visible) => root.SetActive(visible);
 

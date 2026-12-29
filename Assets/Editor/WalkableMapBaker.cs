@@ -7,7 +7,7 @@ using UnityEngine;
 using UnityEngine.Tilemaps;
 
 /// <summary>
-/// Exports the scene's WalkableMap (see that class for its setup) for the server's navmesh, plus the team spawn points.
+/// Exports the scene's WalkableMap (see that class for its setup) for the server's navmesh, plus the towers and team spawn points.
 /// </summary>
 public static class WalkableMapBaker
 {
@@ -61,6 +61,11 @@ public static class WalkableMapBaker
         var obstacleTriangles = new List<int>();
         int obstacles = AddObstacles(maps[0], ground, walls, obstacleVertices, obstacleTriangles);
 
+        if (!TryReadTowers(maps[0], out TowerData[] towers))
+        {
+            return;
+        }
+
         var data = new MapData
         {
             agentRadius = maps[0].agentRadius,
@@ -69,13 +74,14 @@ public static class WalkableMapBaker
             obstacleVertices = obstacleVertices.ToArray(),
             obstacleTriangles = obstacleTriangles.ToArray(),
             redSpawns = redSpawns,
-            blueSpawns = blueSpawns
+            blueSpawns = blueSpawns,
+            towers = towers
         };
 
         Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
         File.WriteAllText(OutputPath, JsonUtility.ToJson(data, true) + "\n");
         AssetDatabase.Refresh();
-        Debug.Log($"Baked {walkable.Count} walkable cells ({groundCells.Count} ground, {wallCells.Count} walls), {obstacles} other obstacles " +
+        Debug.Log($"Baked {walkable.Count} walkable cells ({groundCells.Count} ground, {wallCells.Count} walls), {obstacles} other obstacles, {towers.Length} towers " +
             $"and {(redSpawns.Length + blueSpawns.Length) / 2} spawn points to {OutputPath}. Rebuild and restart the server to use it.");
     }
 
@@ -152,6 +158,34 @@ public static class WalkableMapBaker
         }
 
         return count;
+    }
+
+    /// <summary>Reads the map's towers. A tower's team comes from its name, such as "RedTower".</summary>
+    private static bool TryReadTowers(WalkableMap map, out TowerData[] towers)
+    {
+        var found = new List<TowerData>();
+        towers = null;
+
+        foreach (TowerController tower in map.GetComponentsInChildren<TowerController>())
+        {
+            bool isRed = tower.name.StartsWith("Red");
+            if (!isRed && !tower.name.StartsWith("Blue"))
+            {
+                Debug.LogError($"Bake failed: rename {tower.name} so it starts with Red or Blue, to show its team.", tower);
+                return false;
+            }
+
+            found.Add(new TowerData
+            {
+                team = isRed ? Team.Red : Team.Blue,
+                x = tower.transform.position.x,
+                y = tower.transform.position.y,
+                radius = tower.Radius
+            });
+        }
+
+        towers = found.ToArray();
+        return true;
     }
 
     private static void AddConvexPolygon(List<float> vertices, List<int> triangles, Vector2[] outline)

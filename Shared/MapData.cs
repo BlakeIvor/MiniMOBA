@@ -17,5 +17,15 @@ namespace MobaShared
 
         public float[] redSpawns = Array.Empty<float>();   // x0, y0, x1, y1, ...
         public float[] blueSpawns = Array.Empty<float>();
+        public TowerData[] towers = Array.Empty<TowerData>();
+    }
+
+    [Serializable]
+    public class TowerData
+    {
+        public Team team;
+        public float x;
+        public float y;
+        public float radius;
     }
 }

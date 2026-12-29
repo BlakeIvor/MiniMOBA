@@ -28,8 +28,11 @@ public sealed class NavMap
     /// <summary>Spawn points by team, moved onto walkable ground.</summary>
     public IReadOnlyDictionary<Team, NetVector2[]> Spawns { get; }
 
+    public IReadOnlyList<TowerData> Towers { get; }
+
     private NavMap(DtNavMesh mesh, RcVec3f size, MapData data)
     {
+        Towers = data.towers;
         Mesh = mesh;
         Size = size;
 

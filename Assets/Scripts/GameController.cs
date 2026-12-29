@@ -4,7 +4,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// Owns the lobby window and the players in the scene. The server decides everything shown here.
+/// Owns the lobby window and the units in the scene. The server decides everything shown here.
 /// </summary>
 public class GameController : MonoBehaviour
 {
@@ -16,8 +16,10 @@ public class GameController : MonoBehaviour
 
     [SerializeField] private PlayerController playerPrefab; // Reference to the default player prefab
 
-    private readonly Dictionary<int, PlayerController> players = new Dictionary<int, PlayerController>();
+    private readonly Dictionary<int, UnitController> units = new Dictionary<int, UnitController>(); // Players and towers
     private LobbyUI lobby;
+
+    private const float ClickMargin = 0.25f; // World units around a unit that still count as clicking it
 
     private void Awake()
     {
@@ -54,7 +56,53 @@ public class GameController : MonoBehaviour
 
     public bool TryGetPlayerById(int playerId, out PlayerController player)
     {
-        return players.TryGetValue(playerId, out player) && player != null;
+        player = TryGetUnitById(playerId, out UnitController unit) ? unit as PlayerController : null;
+        return player != null;
+    }
+
+    public bool TryGetUnitById(int unitId, out UnitController unit)
+    {
+        return units.TryGetValue(unitId, out unit) && unit != null;
+    }
+
+    /// <summary>Finds the living enemy of a team under a world position, the closest one if several overlap.</summary>
+    public bool TryGetEnemyAt(Vector2 position, Team ownTeam, out UnitController enemy)
+    {
+        enemy = null;
+        float closest = float.MaxValue;
+
+        foreach (UnitController unit in units.Values)
+        {
+            if (unit == null || !unit.IsAlive || unit.Team == ownTeam)
+            {
+                continue;
+            }
+
+            float distance = Vector2.Distance(position, unit.transform.position);
+            if (distance <= unit.Radius + ClickMargin && distance < closest)
+            {
+                enemy = unit;
+                closest = distance;
+            }
+        }
+
+        return enemy != null;
+    }
+
+    /// <summary>Connects the scene's tower at a position to the server's tower.</summary>
+    public void SpawnTower(int towerId, Team team, float x, float y)
+    {
+        foreach (TowerController tower in FindObjectsByType<TowerController>(FindObjectsSortMode.None))
+        {
+            if (Vector2.Distance(tower.transform.position, new Vector2(x, y)) < 0.5f)
+            {
+                tower.Initialize(towerId, team);
+                units[towerId] = tower;
+                return;
+            }
+        }
+
+        Debug.LogError($"The server has a tower at ({x}, {y}) but this scene does not. Bake the map, then rebuild the server and client.");
     }
 
     /// <summary>Creates the player if it is new, then places it at its spawn point.</summary>
@@ -64,7 +112,7 @@ public class GameController : MonoBehaviour
         {
             player = Instantiate(playerPrefab);
             player.Initialize(playerId, team, isLocal);
-            players[playerId] = player;
+            units[playerId] = player;
         }
 
         player.Spawn(x, y, serverTimeMs);
@@ -77,6 +125,6 @@ public class GameController : MonoBehaviour
             Destroy(player.gameObject);
         }
 
-        players.Remove(playerId);
+        units.Remove(playerId);
     }
 }

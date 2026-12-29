@@ -17,13 +17,10 @@ public sealed class GameServer
 
     private const int UpdateIntervalMs = 50;
     private const int CountdownMs = 5000;
-    private const int RespawnDelayMs = 3000;
+    private const int RespawnDelayMs = 10000;
     private const bool EnablePathLogging = true;
-
-    // Lets clients hurt themselves with the K key. Turn off once something else deals damage.
-    private const bool EnableDebugCommands = true;
-    private const int DebugDamage = 25;
-    private const int DebugManaCost = 20;
+    private const int ChaseIntervalMs = 200; // How often the path to an attack target is recalculated
+    private const int FirstTowerId = 1000; // Far above any player id, since players and towers share one id space
 
     private readonly int port;
     private readonly NavMap map;
@@ -36,11 +33,16 @@ public sealed class GameServer
 
     private readonly Dictionary<NetPeer, string> connectedNames = new(); // Everyone connected, registered or not
     private readonly Dictionary<NetPeer, PlayerData> players = new();
+    private readonly List<Tower> towers;
+    private readonly List<Projectile> projectiles = new();
 
     private Phase phase = Phase.Lobby;
     private int nextPlayerId = 1;
     private int countdownEndsAtMs;
     private long startedAtMs;
+
+    /// <summary>An attack on its way. It always hits, however the target moves; clients only draw it.</summary>
+    private readonly record struct Projectile(Unit Attacker, Unit Target, int LandsAtMs);
 
     public bool IsFinished => !thread.IsAlive;
 
@@ -51,6 +53,7 @@ public sealed class GameServer
         this.port = port;
         this.map = map;
         pathfinder = new Pathfinder(map);
+        towers = map.Towers.Select((data, i) => new Tower(FirstTowerId + i, data)).ToList();
         server = new NetManager(listener);
         thread = new Thread(Run) { IsBackground = true, Name = $"Match-{port}" };
     }
@@ -81,6 +84,7 @@ public sealed class GameServer
             while (!tickets.TryCloseIfEmpty())
             {
                 server.PollEvents();
+                LandProjectiles(); // Every pass rather than every update, for more exact timing
 
                 int elapsedMs = MatchTimeMs - lastUpdateMs;
                 if (elapsedMs >= UpdateIntervalMs)
@@ -90,6 +94,8 @@ public sealed class GameServer
                     if (phase == Phase.Playing)
                     {
                         RespawnPlayers();
+                        UpdateTowers();
+                        UpdatePlayerAttacks();
                         MovePlayers(elapsedMs / 1000f);
                     }
                     else
@@ -137,6 +143,7 @@ public sealed class GameServer
             if (players.Remove(peer, out PlayerData? player))
             {
                 Log($"{player.Name} disconnected: {info.Reason}");
+                player.TakeDamage(player.Health); // Makes everyone attacking them stop
                 OnPlayerLeft(player);
             }
         };
@@ -184,8 +191,8 @@ public sealed class GameServer
                 HandlePlayerMovement(player, reader);
                 break;
 
-            case MessageType.DebugHurtSelf:
-                HandleDebugHurtSelf(player);
+            case MessageType.AttackUnit:
+                HandleAttackUnit(player, reader);
                 break;
 
             default:
@@ -289,6 +296,17 @@ public sealed class GameServer
         phase = Phase.Playing;
         Broadcast(Message(MessageType.MatchStarted));
 
+        foreach (Tower tower in towers)
+        {
+            NetDataWriter writer = Message(MessageType.TowerSpawn);
+            writer.Put(tower.Id);
+            writer.Put((byte)tower.Team);
+            writer.Put(tower.CurrentPosition.X);
+            writer.Put(tower.CurrentPosition.Y);
+            Broadcast(writer);
+            BroadcastStats(tower);
+        }
+
         foreach (PlayerData player in players.Values)
         {
             SpawnPlayer(player);
@@ -351,40 +369,151 @@ public sealed class GameServer
         }
     }
 
-    private void DamagePlayer(PlayerData player, int amount)
+    // ---- Combat ----
+
+    private void HandleAttackUnit(PlayerData player, NetPacketReader reader)
     {
-        if (!player.IsAlive)
+        if (phase != Phase.Playing || !player.IsAlive || !reader.TryGetInt(out int targetId))
         {
             return;
         }
 
-        player.TakeDamage(amount);
-        BroadcastStats(player);
-
-        if (player.IsAlive)
+        Unit? target = players.Values.Concat<Unit>(towers).FirstOrDefault(unit => unit.Id == targetId);
+        if (target == null || !player.CanAttack(target))
         {
             return;
         }
 
+        // Replaces any earlier move or attack command
         player.Stop();
-        player.RespawnAtMs = MatchTimeMs + RespawnDelayMs;
-
-        NetDataWriter writer = Message(MessageType.PlayerDied);
-        writer.Put(player.Id);
-        Broadcast(writer);
-        Log($"{player.Name} died.");
+        player.AttackTarget = target;
+        player.NextChaseAtMs = 0;
     }
 
-    private void HandleDebugHurtSelf(PlayerData player)
+    private void UpdateTowers()
     {
-        if (!EnableDebugCommands || phase != Phase.Playing || !player.IsAlive)
+        foreach (Tower tower in towers)
+        {
+            if (!tower.IsAlive)
+            {
+                continue;
+            }
+
+            tower.ChooseTarget(players.Values);
+            if (tower.AttackTarget != null)
+            {
+                TryAttack(tower, tower.AttackTarget);
+            }
+        }
+    }
+
+    /// <summary>Players with a target walk until it is in range, then keep attacking it.</summary>
+    private void UpdatePlayerAttacks()
+    {
+        foreach (PlayerData player in players.Values)
+        {
+            if (!player.IsAlive || player.AttackTarget == null)
+            {
+                continue;
+            }
+
+            if (!player.CanAttack(player.AttackTarget))
+            {
+                player.AttackTarget = null;
+                player.Stop();
+            }
+            else if (player.IsInRange(player.AttackTarget))
+            {
+                player.Stop();
+                TryAttack(player, player.AttackTarget);
+            }
+            else if (MatchTimeMs >= player.NextChaseAtMs)
+            {
+                pathfinder.TryFindPath(player.CurrentPosition, GetApproachPoint(player, player.AttackTarget), player.Path);
+                player.StartPath();
+                player.NextChaseAtMs = MatchTimeMs + ChaseIntervalMs;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Where to walk to reach a target. A tower's centre is not walkable, so aim for the side facing the
+    /// attacker; otherwise the path could lead around to the back.
+    /// </summary>
+    private static NetVector2 GetApproachPoint(Unit attacker, Unit target)
+    {
+        float distance = attacker.DistanceTo(target);
+        if (target is not Tower || distance <= 0f)
+        {
+            return target.CurrentPosition;
+        }
+
+        float scale = (target.Radius + attacker.Radius) / distance;
+        return new NetVector2(
+            target.CurrentPosition.X + (attacker.CurrentPosition.X - target.CurrentPosition.X) * scale,
+            target.CurrentPosition.Y + (attacker.CurrentPosition.Y - target.CurrentPosition.Y) * scale);
+    }
+
+    private void TryAttack(Unit attacker, Unit target)
+    {
+        int now = MatchTimeMs;
+        if (!attacker.TryAttack(target, now, UpdateIntervalMs, out int travelMs))
         {
             return;
         }
 
-        player.SpendMana(DebugManaCost);
-        DamagePlayer(player, DebugDamage);
+        projectiles.Add(new Projectile(attacker, target, now + travelMs));
+
+        NetDataWriter writer = Message(MessageType.ProjectileFired);
+        writer.Put(attacker.Id);
+        writer.Put(target.Id);
+        writer.Put(travelMs);
+        Broadcast(writer);
     }
+
+    private void LandProjectiles()
+    {
+        int now = MatchTimeMs;
+        for (int i = 0; i < projectiles.Count; i++)
+        {
+            Projectile projectile = projectiles[i];
+            if (projectile.LandsAtMs <= now)
+            {
+                projectiles.RemoveAt(i--);
+                DamageUnit(projectile.Target, projectile.Attacker);
+            }
+        }
+    }
+
+    private void DamageUnit(Unit unit, Unit attacker)
+    {
+        if (!unit.IsAlive)
+        {
+            return;
+        }
+
+        unit.TakeDamage(attacker.AttackDamage);
+        BroadcastStats(unit);
+
+        if (unit.IsAlive)
+        {
+            return;
+        }
+
+        unit.AttackTarget = null;
+        if (unit is PlayerData player)
+        {
+            player.Stop();
+            player.RespawnAtMs = MatchTimeMs + RespawnDelayMs;
+        }
+
+        NetDataWriter writer = Message(MessageType.UnitDied);
+        writer.Put(unit.Id);
+        Broadcast(writer);
+        Log($"{unit.Name} was killed by {attacker.Name}.");
+    }
+
+    // ---- Movement ----
 
     private void HandlePlayerMovement(PlayerData player, NetPacketReader reader)
     {
@@ -404,6 +533,7 @@ public sealed class GameServer
             return;
         }
 
+        player.AttackTarget = null; // Replaces any earlier attack command
         bool found = pathfinder.TryFindPath(player.CurrentPosition, new NetVector2(x, y), player.Path);
         player.StartPath();
 
@@ -431,14 +561,16 @@ public sealed class GameServer
         }
     }
 
-    private void BroadcastStats(PlayerData player)
+    private void BroadcastStats(Unit unit)
     {
-        NetDataWriter writer = Message(MessageType.PlayerStats);
-        writer.Put(player.Id);
-        writer.Put(player.Health);
-        writer.Put(player.MaxHealth);
-        writer.Put(player.Mana);
-        writer.Put(player.MaxMana);
+        var player = unit as PlayerData; // Only players have mana
+
+        NetDataWriter writer = Message(MessageType.UnitStats);
+        writer.Put(unit.Id);
+        writer.Put(unit.Health);
+        writer.Put(unit.MaxHealth);
+        writer.Put(player?.Mana ?? 0);
+        writer.Put(player?.MaxMana ?? 0);
         Broadcast(writer);
     }
 

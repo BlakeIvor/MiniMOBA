@@ -128,11 +128,17 @@ public class NetworkClient : MonoBehaviour
                 case MessageType.MatchStarted:
                     GameController.Instance?.StartGame();
                     break;
-                case MessageType.PlayerStats:
-                    HandlePlayerStatsMessage(dataReader);
+                case MessageType.UnitStats:
+                    HandleUnitStatsMessage(dataReader);
                     break;
-                case MessageType.PlayerDied:
-                    HandlePlayerDiedMessage(dataReader);
+                case MessageType.UnitDied:
+                    HandleUnitDiedMessage(dataReader);
+                    break;
+                case MessageType.TowerSpawn:
+                    HandleTowerSpawnMessage(dataReader);
+                    break;
+                case MessageType.ProjectileFired:
+                    HandleProjectileFiredMessage(dataReader);
                     break;
                 case MessageType.PlayerLeft:
                     HandlePlayerLeftMessage(dataReader);
@@ -233,25 +239,46 @@ public class NetworkClient : MonoBehaviour
         GameController.Instance?.ShowLobby(players, localPlayerId, countdownMs);
     }
 
-    private void HandlePlayerStatsMessage(NetDataReader dataReader)
+    private void HandleUnitStatsMessage(NetDataReader dataReader)
     {
-        int playerId = dataReader.GetInt();
+        int unitId = dataReader.GetInt();
         int health = dataReader.GetInt();
         int maxHealth = dataReader.GetInt();
         int mana = dataReader.GetInt();
         int maxMana = dataReader.GetInt();
 
-        if (TryGetPlayer(playerId, out PlayerController player))
+        if (TryGetUnit(unitId, out UnitController unit))
         {
-            player.SetStats(health, maxHealth, mana, maxMana);
+            unit.SetStats(health, maxHealth, mana, maxMana);
         }
     }
 
-    private void HandlePlayerDiedMessage(NetDataReader dataReader)
+    private void HandleUnitDiedMessage(NetDataReader dataReader)
     {
-        if (TryGetPlayer(dataReader.GetInt(), out PlayerController player))
+        if (TryGetUnit(dataReader.GetInt(), out UnitController unit))
         {
-            player.Die();
+            unit.Die();
+        }
+    }
+
+    private void HandleTowerSpawnMessage(NetDataReader dataReader)
+    {
+        int towerId = dataReader.GetInt();
+        Team team = (Team)dataReader.GetByte();
+        float x = dataReader.GetFloat();
+        float y = dataReader.GetFloat();
+        GameController.Instance?.SpawnTower(towerId, team, x, y);
+    }
+
+    private void HandleProjectileFiredMessage(NetDataReader dataReader)
+    {
+        int attackerId = dataReader.GetInt();
+        int targetId = dataReader.GetInt();
+        int travelMs = dataReader.GetInt();
+
+        if (TryGetUnit(attackerId, out UnitController attacker) && TryGetUnit(targetId, out UnitController target))
+        {
+            attacker.FireAt(target, travelMs / 1000f);
         }
     }
 
@@ -262,10 +289,10 @@ public class NetworkClient : MonoBehaviour
         Debug.Log($"Player {playerId} left.");
     }
 
-    private static bool TryGetPlayer(int playerId, out PlayerController player)
+    private static bool TryGetUnit(int unitId, out UnitController unit)
     {
-        player = null;
-        return GameController.Instance != null && GameController.Instance.TryGetPlayerById(playerId, out player);
+        unit = null;
+        return GameController.Instance != null && GameController.Instance.TryGetUnitById(unitId, out unit);
     }
 
     private void HandleLocationMessage(NetDataReader dataReader)
@@ -373,7 +400,8 @@ public class NetworkClient : MonoBehaviour
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
-    public void SendDebugHurtSelf()
+    /// <summary>Tells the server to keep attacking a unit, walking into range first if needed.</summary>
+    public void SendAttack(int targetId)
     {
         if (!IsConnected() || !IsRegistered)
         {
@@ -381,7 +409,8 @@ public class NetworkClient : MonoBehaviour
         }
 
         NetDataWriter writer = new NetDataWriter();
-        writer.Put((byte)MessageType.DebugHurtSelf);
+        writer.Put((byte)MessageType.AttackUnit);
+        writer.Put(targetId);
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 }

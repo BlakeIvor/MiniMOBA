@@ -5,41 +5,36 @@ using MobaShared;
 /// <summary>
 /// One player in a match: who they are, their stats, and where they are walking.
 /// </summary>
-public class PlayerData
+public class PlayerData : Unit
 {
     private const float MovementSpeed = 4f; // World units per second
+    private const float PlayerRadius = 0.5f;
+    private const int PlayerHealth = 100;
+    private static readonly AttackStats Attack = new(Damage: 10, IntervalMs: 1000, Range: 5f, ProjectileSpeed: 15f);
 
     private int nextCorner;
 
-    public int Id { get; }
-    public string Name { get; }
     public NetPeer Peer { get; }
 
-    public Team Team { get; set; }
     public bool Ready { get; set; }
 
     /// <summary>Index into the team's spawn points, or -1. No two teammates hold the same one.</summary>
     public int SpawnIndex { get; set; } = -1;
 
-    public int MaxHealth { get; } = 100;
-    public int Health { get; private set; }
     public int MaxMana { get; } = 100;
     public int Mana { get; private set; }
-
-    public bool IsAlive => Health > 0;
 
     /// <summary>Match time at which a dead player comes back.</summary>
     public int RespawnAtMs { get; set; }
 
-    public NetVector2 CurrentPosition { get; private set; }
+    /// <summary>Match time at which the path to an attack target may be recalculated.</summary>
+    public int NextChaseAtMs { get; set; }
 
     /// <summary>Corners left to walk through. Call StartPath after refilling it.</summary>
     public List<NetVector2> Path { get; } = new();
 
-    public PlayerData(int id, string name, NetPeer peer)
+    public PlayerData(int id, string name, NetPeer peer) : base(id, name, PlayerRadius, PlayerHealth, Attack)
     {
-        Id = id;
-        Name = name;
         Peer = peer;
     }
 
@@ -49,12 +44,9 @@ public class PlayerData
         CurrentPosition = position;
         Health = MaxHealth;
         Mana = MaxMana;
+        AttackTarget = null;
         Stop();
     }
-
-    public void TakeDamage(int amount) => Health = Math.Clamp(Health - amount, 0, MaxHealth);
-
-    public void SpendMana(int amount) => Mana = Math.Clamp(Mana - amount, 0, MaxMana);
 
     public void StartPath() => nextCorner = 0;
 

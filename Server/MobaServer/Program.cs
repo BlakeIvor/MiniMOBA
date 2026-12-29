@@ -19,6 +19,11 @@ internal static class Program
             return;
         }
 
+        if (map.Towers.Count == 0)
+        {
+            Console.WriteLine("Warning: this map has no towers. If it should, run MiniMOBA > Bake Walkable Map in Unity again.");
+        }
+
         new Matchmaker(new DevAuthenticator(), map).Run();
     }
 }
