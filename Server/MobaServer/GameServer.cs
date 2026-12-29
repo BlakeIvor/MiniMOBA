@@ -1,49 +1,64 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using MobaShared;
 
 /// <summary>
-/// One match. Owns its socket, world and players, and runs on its own thread.
-/// Only Start() and IsFinished are used from the matchmaker thread.
+/// One match, from lobby to finish. Owns its socket, world and players, and runs on its own thread.
+/// Only Start(), TryReserveSlot() and IsFinished are used from the matchmaker thread.
 /// </summary>
 public sealed class GameServer
 {
+    private enum Phase
+    {
+        Lobby,
+        Countdown,
+        Playing
+    }
+
     private const int UpdateIntervalMs = 50;
-    private const int JoinTimeoutMs = 10000;
+    private const int CountdownMs = 5000;
+    private const int RespawnDelayMs = 10000;
     private const bool EnablePathLogging = true;
+    private const int ChaseIntervalMs = 200; // How often the path to an attack target is recalculated
+    private const int FirstTowerId = 1000; // Far above any player id, since players and towers share one id space
 
     private readonly int port;
-    private readonly Dictionary<string, string> unusedTickets; // ticket -> username
-    private readonly int expectedPlayers;
+    private readonly NavMap map;
+    private readonly Pathfinder pathfinder;
+    private readonly JoinTickets tickets = new(MatchRules.MaxPlayers);
 
     private readonly EventBasedNetListener listener = new();
     private readonly NetManager server;
     private readonly Thread thread;
-    private readonly Pathfinder pathfinder;
 
-    private bool gameActive;
+    private readonly Dictionary<NetPeer, string> connectedNames = new(); // Everyone connected, registered or not
+    private readonly Dictionary<NetPeer, PlayerData> players = new();
+    private readonly List<Tower> towers;
+    private readonly List<Projectile> projectiles = new();
+
+    private Phase phase = Phase.Lobby;
     private int nextPlayerId = 1;
+    private int countdownEndsAtMs;
     private long startedAtMs;
 
-    private readonly HashSet<NetPeer> connectedPeers = new();
-    private readonly Dictionary<NetPeer, int> peerToPlayerId = new();
-    private readonly Dictionary<int, NetPeer> playerIdToPeer = new();
-    private readonly Dictionary<int, PlayerData> playerIdToData = new();
+    /// <summary>An attack on its way. It always hits, however the target moves; clients only draw it.</summary>
+    private readonly record struct Projectile(Unit Attacker, Unit Target, int LandsAtMs);
 
     public bool IsFinished => !thread.IsAlive;
 
-    public GameServer(int port, Dictionary<string, string> tickets, NavMap map)
+    private int MatchTimeMs => (int)(Environment.TickCount64 - startedAtMs);
+
+    public GameServer(int port, NavMap map)
     {
         this.port = port;
-        unusedTickets = tickets;
-        expectedPlayers = tickets.Count;
+        this.map = map;
         pathfinder = new Pathfinder(map);
+        towers = map.Towers.Select((data, i) => new Tower(FirstTowerId + i, data)).ToList();
         server = new NetManager(listener);
         thread = new Thread(Run) { IsBackground = true, Name = $"Match-{port}" };
     }
+
+    public bool TryReserveSlot(string username, out string ticket) => tickets.TryReserve(username, out ticket);
 
     public bool Start()
     {
@@ -56,33 +71,37 @@ public sealed class GameServer
 
         startedAtMs = Environment.TickCount64;
         thread.Start();
-        Log($"Match started, waiting for {expectedPlayers} player(s).");
+        Log("Lobby open.");
         return true;
     }
-
-    private bool JoinWindowOpen => Environment.TickCount64 - startedAtMs < JoinTimeoutMs;
 
     private void Run()
     {
         try
         {
-            long lastUpdateTimeMs = Environment.TickCount64;
+            int lastUpdateMs = MatchTimeMs;
 
-            // Stay alive while players are connected, or could still arrive.
-            while (connectedPeers.Count > 0 || (unusedTickets.Count > 0 && JoinWindowOpen))
+            while (!tickets.TryCloseIfEmpty())
             {
                 server.PollEvents();
+                LandProjectiles(); // Every pass rather than every update, for more exact timing
 
-                long currentTimeMs = Environment.TickCount64;
-                long elapsedMs = currentTimeMs - lastUpdateTimeMs;
+                int elapsedMs = MatchTimeMs - lastUpdateMs;
                 if (elapsedMs >= UpdateIntervalMs)
                 {
-                    if (gameActive)
-                    {
-                        UpdatePlayerPositions(elapsedMs / 1000f);
-                    }
+                    lastUpdateMs += elapsedMs;
 
-                    lastUpdateTimeMs = currentTimeMs;
+                    if (phase == Phase.Playing)
+                    {
+                        RespawnPlayers();
+                        UpdateTowers();
+                        UpdatePlayerAttacks();
+                        MovePlayers(elapsedMs / 1000f);
+                    }
+                    else
+                    {
+                        UpdateLobby();
+                    }
                 }
 
                 Thread.Sleep(15);
@@ -95,6 +114,7 @@ public sealed class GameServer
         }
         finally
         {
+            tickets.TryClose();
             server.Stop();
         }
     }
@@ -103,27 +123,28 @@ public sealed class GameServer
     {
         listener.ConnectionRequestEvent += request =>
         {
-            // Each ticket works exactly once.
-            if (!request.Data.TryGetString(out string ticket) || !unusedTickets.Remove(ticket, out string? username))
+            if (!request.Data.TryGetString(out string ticket) || !tickets.TryRedeem(ticket, out string username))
             {
                 request.Reject();
                 return;
             }
 
-            NetPeer peer = request.Accept();
-            connectedPeers.Add(peer);
-            Log($"{username} joined from {peer.Address}");
+            connectedNames[request.Accept()] = username;
+            Log($"{username} joined.");
         };
 
         listener.PeerDisconnectedEvent += (peer, info) =>
         {
-            connectedPeers.Remove(peer);
-
-            if (peerToPlayerId.Remove(peer, out int playerId))
+            if (connectedNames.Remove(peer))
             {
-                playerIdToPeer.Remove(playerId);
-                playerIdToData.Remove(playerId);
-                Log($"Player {playerId} disconnected: {info.Reason}");
+                tickets.OnDisconnected();
+            }
+
+            if (players.Remove(peer, out PlayerData? player))
+            {
+                Log($"{player.Name} disconnected: {info.Reason}");
+                player.TakeDamage(player.Health); // Makes everyone attacking them stop
+                OnPlayerLeft(player);
             }
         };
 
@@ -149,104 +170,355 @@ public sealed class GameServer
 
         var messageType = (MessageType)reader.GetByte();
 
+        if (messageType == MessageType.RegisterRequest)
+        {
+            HandleRegisterRequest(peer);
+            return;
+        }
+
+        if (!players.TryGetValue(peer, out PlayerData? player))
+        {
+            return;
+        }
+
         switch (messageType)
         {
-            case MessageType.RegisterRequest:
-                HandleRegisterRequest(peer);
+            case MessageType.SetReady:
+                HandleSetReady(player, reader);
                 break;
 
             case MessageType.PlayerMovement:
-                HandlePlayerMovement(peer, reader);
+                HandlePlayerMovement(player, reader);
                 break;
 
-            case MessageType.GameStateUpdate:
-                HandleGameStateUpdate(peer, reader);
+            case MessageType.AttackUnit:
+                HandleAttackUnit(player, reader);
                 break;
 
             default:
-                Log($"Unknown data type {messageType} from {peer.Address}");
+                Log($"Unexpected message {messageType} from {player.Name}");
                 break;
         }
     }
 
+    // ---- Lobby ----
+
     private void HandleRegisterRequest(NetPeer peer)
     {
-        if (peerToPlayerId.TryGetValue(peer, out int existingId))
+        if (players.ContainsKey(peer) || !connectedNames.TryGetValue(peer, out string? name))
         {
-            SendRegisterAcknowledge(peer, existingId);
             return;
         }
 
-        int playerId = nextPlayerId++;
-        var existingPlayerIds = new List<int>(playerIdToPeer.Keys);
+        var player = new PlayerData(nextPlayerId++, name, peer);
+        players[peer] = player;
 
-        peerToPlayerId[peer] = playerId;
-        playerIdToPeer[playerId] = peer;
-
-        NetVector2 spawnPosition = GetDefaultSpawnPosition();
-        playerIdToData[playerId] = new PlayerData(spawnPosition);
-
-        SendRegisterAcknowledge(peer, playerId);
-
-        foreach (int id in existingPlayerIds)
-        {
-            SendPlayerSpawn(peer, id);
-            SendPlayerPosition(peer, id, playerIdToData[id].CurrentPosition);
-        }
-
-        foreach (NetPeer target in playerIdToPeer.Values)
-        {
-            SendPlayerSpawn(target, playerId);
-        }
-
-        BroadcastPlayerPosition(playerId, spawnPosition);
-        Log($"Player registered: {playerId}. Total players: {playerIdToPeer.Count}");
-    }
-
-    private static void SendRegisterAcknowledge(NetPeer peer, int playerId)
-    {
-        var writer = new NetDataWriter();
-        writer.Put((byte)MessageType.RegisterAcknowledge);
-        writer.Put(playerId);
+        NetDataWriter writer = Message(MessageType.RegisterAcknowledge);
+        writer.Put(player.Id);
         peer.Send(writer, DeliveryMethod.ReliableOrdered);
+
+        AssignTeams();
+        BroadcastLobbyState();
+        Log($"{name} registered as player {player.Id}. Total players: {players.Count}");
     }
 
-    private static void SendPlayerSpawn(NetPeer target, int playerId)
+    private void HandleSetReady(PlayerData player, NetPacketReader reader)
     {
-        var writer = new NetDataWriter();
-        writer.Put((byte)MessageType.PlayerSpawn);
-        writer.Put(playerId);
-        target.Send(writer, DeliveryMethod.ReliableOrdered);
-    }
-
-    private void SendPlayerPosition(NetPeer target, int playerId, NetVector2 position)
-    {
-        var writer = new NetDataWriter();
-        writer.Put((byte)MessageType.PlayerMovement);
-        writer.Put(playerId);
-        writer.Put(position.X);
-        writer.Put(position.Y);
-        writer.Put((int)(Environment.TickCount64 - startedAtMs)); // Lets clients space positions evenly
-        target.Send(writer, DeliveryMethod.ReliableOrdered);
-    }
-
-    private void BroadcastPlayerPosition(int playerId, NetVector2 position)
-    {
-        foreach (NetPeer target in playerIdToPeer.Values)
-        {
-            SendPlayerPosition(target, playerId, position);
-        }
-    }
-
-    private void HandlePlayerMovement(NetPeer peer, NetPacketReader reader)
-    {
-        if (!gameActive || !peerToPlayerId.TryGetValue(peer, out int playerId))
+        if (phase == Phase.Playing || !reader.TryGetBool(out bool ready) || player.Ready == ready)
         {
             return;
         }
 
+        player.Ready = ready;
+        BroadcastLobbyState();
+    }
+
+    private void OnPlayerLeft(PlayerData player)
+    {
+        if (phase == Phase.Playing)
+        {
+            NetDataWriter writer = Message(MessageType.PlayerLeft);
+            writer.Put(player.Id);
+            Broadcast(writer);
+            return;
+        }
+
+        AssignTeams();
+        BroadcastLobbyState();
+    }
+
+    /// <summary>Alternates teams in join order, so they stay even whoever leaves the lobby.</summary>
+    private void AssignTeams()
+    {
+        int index = 0;
+        foreach (PlayerData player in players.Values.OrderBy(p => p.Id))
+        {
+            player.Team = index++ % 2 == 0 ? Team.Red : Team.Blue;
+        }
+    }
+
+    private bool EveryoneIsReady()
+    {
+        return players.Count >= 2
+            && players.Count % 2 == 0
+            && players.Count == connectedNames.Count
+            && players.Values.All(p => p.Ready);
+    }
+
+    private void UpdateLobby()
+    {
+        if (phase == Phase.Lobby)
+        {
+            // Closing the lobby sends later players to another one instead of making the teams uneven.
+            if (EveryoneIsReady() && tickets.TryClose())
+            {
+                phase = Phase.Countdown;
+                countdownEndsAtMs = MatchTimeMs + CountdownMs;
+                BroadcastLobbyState();
+                Log("Everyone is ready, starting countdown.");
+            }
+        }
+        else if (!EveryoneIsReady())
+        {
+            phase = Phase.Lobby;
+            tickets.Reopen();
+            BroadcastLobbyState();
+            Log("Countdown cancelled.");
+        }
+        else if (MatchTimeMs >= countdownEndsAtMs)
+        {
+            StartMatch();
+        }
+    }
+
+    private void StartMatch()
+    {
+        phase = Phase.Playing;
+        Broadcast(Message(MessageType.MatchStarted));
+
+        foreach (Tower tower in towers)
+        {
+            NetDataWriter writer = Message(MessageType.TowerSpawn);
+            writer.Put(tower.Id);
+            writer.Put((byte)tower.Team);
+            writer.Put(tower.CurrentPosition.X);
+            writer.Put(tower.CurrentPosition.Y);
+            Broadcast(writer);
+            BroadcastStats(tower);
+        }
+
+        foreach (PlayerData player in players.Values)
+        {
+            SpawnPlayer(player);
+        }
+
+        Log($"Match started with {players.Count} players.");
+    }
+
+    private void BroadcastLobbyState()
+    {
+        NetDataWriter writer = Message(MessageType.LobbyState);
+        writer.Put(phase == Phase.Countdown ? Math.Max(0, countdownEndsAtMs - MatchTimeMs) : -1);
+        writer.Put((byte)players.Count);
+
+        foreach (PlayerData player in players.Values.OrderBy(p => p.Id))
+        {
+            writer.Put(player.Id);
+            writer.Put(player.Name);
+            writer.Put((byte)player.Team);
+            writer.Put(player.Ready);
+        }
+
+        Broadcast(writer);
+    }
+
+    // ---- Match ----
+
+    /// <summary>Spawns or respawns a player at a random spawn point that no teammate holds.</summary>
+    private void SpawnPlayer(PlayerData player)
+    {
+        NetVector2[] spawns = map.Spawns[player.Team];
+        var free = Enumerable.Range(0, spawns.Length)
+            .Where(i => !players.Values.Any(other => other != player && other.Team == player.Team && other.SpawnIndex == i))
+            .ToList();
+
+        player.SpawnIndex = free[Random.Shared.Next(free.Count)];
+        player.Spawn(spawns[player.SpawnIndex]);
+
+        NetDataWriter writer = Message(MessageType.PlayerSpawn);
+        writer.Put(player.Id);
+        writer.Put(player.Name);
+        writer.Put((byte)player.Team);
+        writer.Put(player.CurrentPosition.X);
+        writer.Put(player.CurrentPosition.Y);
+        writer.Put(MatchTimeMs);
+        Broadcast(writer);
+        BroadcastStats(player);
+
+        Log($"{player.Name} ({player.Team}) spawned at point {player.SpawnIndex}.");
+    }
+
+    private void RespawnPlayers()
+    {
+        foreach (PlayerData player in players.Values)
+        {
+            if (!player.IsAlive && MatchTimeMs >= player.RespawnAtMs)
+            {
+                SpawnPlayer(player);
+            }
+        }
+    }
+
+    // ---- Combat ----
+
+    private void HandleAttackUnit(PlayerData player, NetPacketReader reader)
+    {
+        if (phase != Phase.Playing || !player.IsAlive || !reader.TryGetInt(out int targetId))
+        {
+            return;
+        }
+
+        Unit? target = players.Values.Concat<Unit>(towers).FirstOrDefault(unit => unit.Id == targetId);
+        if (target == null || !player.CanAttack(target))
+        {
+            return;
+        }
+
+        // Replaces any earlier move or attack command
+        player.Stop();
+        player.AttackTarget = target;
+        player.NextChaseAtMs = 0;
+    }
+
+    private void UpdateTowers()
+    {
+        foreach (Tower tower in towers)
+        {
+            if (!tower.IsAlive)
+            {
+                continue;
+            }
+
+            tower.ChooseTarget(players.Values);
+            if (tower.AttackTarget != null)
+            {
+                TryAttack(tower, tower.AttackTarget);
+            }
+        }
+    }
+
+    /// <summary>Players with a target walk until it is in range, then keep attacking it.</summary>
+    private void UpdatePlayerAttacks()
+    {
+        foreach (PlayerData player in players.Values)
+        {
+            if (!player.IsAlive || player.AttackTarget == null)
+            {
+                continue;
+            }
+
+            if (!player.CanAttack(player.AttackTarget))
+            {
+                player.AttackTarget = null;
+                player.Stop();
+            }
+            else if (player.IsInRange(player.AttackTarget))
+            {
+                player.Stop();
+                TryAttack(player, player.AttackTarget);
+            }
+            else if (MatchTimeMs >= player.NextChaseAtMs)
+            {
+                pathfinder.TryFindPath(player.CurrentPosition, GetApproachPoint(player, player.AttackTarget), player.Path);
+                player.StartPath();
+                player.NextChaseAtMs = MatchTimeMs + ChaseIntervalMs;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Where to walk to reach a target. A tower's centre is not walkable, so aim for the side facing the
+    /// attacker; otherwise the path could lead around to the back.
+    /// </summary>
+    private static NetVector2 GetApproachPoint(Unit attacker, Unit target)
+    {
+        float distance = attacker.DistanceTo(target);
+        if (target is not Tower || distance <= 0f)
+        {
+            return target.CurrentPosition;
+        }
+
+        float scale = (target.Radius + attacker.Radius) / distance;
+        return new NetVector2(
+            target.CurrentPosition.X + (attacker.CurrentPosition.X - target.CurrentPosition.X) * scale,
+            target.CurrentPosition.Y + (attacker.CurrentPosition.Y - target.CurrentPosition.Y) * scale);
+    }
+
+    private void TryAttack(Unit attacker, Unit target)
+    {
+        int now = MatchTimeMs;
+        if (!attacker.TryAttack(target, now, UpdateIntervalMs, out int travelMs))
+        {
+            return;
+        }
+
+        projectiles.Add(new Projectile(attacker, target, now + travelMs));
+
+        NetDataWriter writer = Message(MessageType.ProjectileFired);
+        writer.Put(attacker.Id);
+        writer.Put(target.Id);
+        writer.Put(travelMs);
+        Broadcast(writer);
+    }
+
+    private void LandProjectiles()
+    {
+        int now = MatchTimeMs;
+        for (int i = 0; i < projectiles.Count; i++)
+        {
+            Projectile projectile = projectiles[i];
+            if (projectile.LandsAtMs <= now)
+            {
+                projectiles.RemoveAt(i--);
+                DamageUnit(projectile.Target, projectile.Attacker);
+            }
+        }
+    }
+
+    private void DamageUnit(Unit unit, Unit attacker)
+    {
+        if (!unit.IsAlive)
+        {
+            return;
+        }
+
+        unit.TakeDamage(attacker.AttackDamage);
+        BroadcastStats(unit);
+
+        if (unit.IsAlive)
+        {
+            return;
+        }
+
+        unit.AttackTarget = null;
+        if (unit is PlayerData player)
+        {
+            player.Stop();
+            player.RespawnAtMs = MatchTimeMs + RespawnDelayMs;
+        }
+
+        NetDataWriter writer = Message(MessageType.UnitDied);
+        writer.Put(unit.Id);
+        Broadcast(writer);
+        Log($"{unit.Name} was killed by {attacker.Name}.");
+    }
+
+    // ---- Movement ----
+
+    private void HandlePlayerMovement(PlayerData player, NetPacketReader reader)
+    {
         // int playerId + float x + float y
-        if (reader.AvailableBytes < sizeof(int) + sizeof(float) + sizeof(float))
+        if (phase != Phase.Playing || !player.IsAlive || reader.AvailableBytes < sizeof(int) + sizeof(float) + sizeof(float))
         {
             return;
         }
@@ -255,76 +527,69 @@ public sealed class GameServer
         float x = reader.GetFloat();
         float y = reader.GetFloat();
 
-        // NaN or infinity would break pathfinding
-        if (!float.IsFinite(x) || !float.IsFinite(y))
+        // Reject spoofed ids, and NaN or infinity, which would break pathfinding
+        if (sentPlayerId != player.Id || !float.IsFinite(x) || !float.IsFinite(y))
         {
             return;
         }
 
-        // Prevent spoofing / mismatch
-        if (sentPlayerId != playerId || !playerIdToData.TryGetValue(playerId, out PlayerData? playerData))
-        {
-            return;
-        }
-
-        bool found = pathfinder.TryFindPath(playerData.CurrentPosition, new NetVector2(x, y), playerData.Path);
-        playerData.StartPath();
+        player.AttackTarget = null; // Replaces any earlier attack command
+        bool found = pathfinder.TryFindPath(player.CurrentPosition, new NetVector2(x, y), player.Path);
+        player.StartPath();
 
         if (EnablePathLogging)
         {
-            Log($"[PATH] Player {playerId} request ({x:0.###},{y:0.###}) found={found} corners={playerData.Path.Count}");
+            Log($"[PATH] {player.Name} request ({x:0.###},{y:0.###}) found={found} corners={player.Path.Count}");
         }
     }
 
-    private void HandleGameStateUpdate(NetPeer peer, NetPacketReader reader)
+    private void MovePlayers(float deltaTimeSeconds)
     {
-        if (!peerToPlayerId.TryGetValue(peer, out int playerId) || reader.AvailableBytes < sizeof(int))
+        foreach (PlayerData player in players.Values)
         {
-            return;
-        }
-
-        int gameState = reader.GetInt();
-
-        if (gameState == 0 && playerIdToPeer.Count < expectedPlayers && JoinWindowOpen)
-        {
-            Log("Start ignored: still waiting for players.");
-            return;
-        }
-
-        gameActive = gameState == 0;
-
-        var writer = new NetDataWriter();
-        writer.Put((byte)MessageType.GameStateUpdate);
-        writer.Put(gameState);
-
-        foreach (NetPeer target in playerIdToPeer.Values)
-        {
-            target.Send(writer, DeliveryMethod.ReliableOrdered);
-        }
-
-        // No late joins once the game is running.
-        if (gameActive)
-        {
-            unusedTickets.Clear();
-        }
-
-        Log($"Game state updated to {gameState} by player {playerId}");
-    }
-
-    private void UpdatePlayerPositions(float deltaTimeSeconds)
-    {
-        foreach (var (playerId, playerData) in playerIdToData)
-        {
-            if (!playerData.MoveAlongPath(deltaTimeSeconds))
+            if (!player.MoveAlongPath(deltaTimeSeconds))
             {
                 continue;
             }
 
-            BroadcastPlayerPosition(playerId, playerData.CurrentPosition);
+            NetDataWriter writer = Message(MessageType.PlayerMovement);
+            writer.Put(player.Id);
+            writer.Put(player.CurrentPosition.X);
+            writer.Put(player.CurrentPosition.Y);
+            writer.Put(MatchTimeMs); // Lets clients space positions evenly
+            Broadcast(writer);
         }
     }
 
-    private NetVector2 GetDefaultSpawnPosition() => pathfinder.GetNearestWalkable(new NetVector2(0, 0));
+    private void BroadcastStats(Unit unit)
+    {
+        var player = unit as PlayerData; // Only players have mana
+
+        NetDataWriter writer = Message(MessageType.UnitStats);
+        writer.Put(unit.Id);
+        writer.Put(unit.Health);
+        writer.Put(unit.MaxHealth);
+        writer.Put(player?.Mana ?? 0);
+        writer.Put(player?.MaxMana ?? 0);
+        Broadcast(writer);
+    }
+
+    // ---- Sending ----
+
+    private static NetDataWriter Message(MessageType type)
+    {
+        var writer = new NetDataWriter();
+        writer.Put((byte)type);
+        return writer;
+    }
+
+    private void Broadcast(NetDataWriter writer)
+    {
+        foreach (PlayerData player in players.Values)
+        {
+            player.Peer.Send(writer, DeliveryMethod.ReliableOrdered);
+        }
+    }
 
     private void Log(string message) => Console.WriteLine($"[Match {port}] {message}");
 }

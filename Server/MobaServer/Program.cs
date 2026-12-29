@@ -2,11 +2,8 @@
 
 internal static class Program
 {
-    private static void Main(string[] args)
+    private static void Main()
     {
-        // Optional first argument: players per match, e.g. "dotnet run -- 1" for solo testing.
-        int matchSize = args.Length > 0 && int.TryParse(args[0], out int size) ? Math.Clamp(size, 1, 4) : 2;
-
         string mapPath = Path.Combine(AppContext.BaseDirectory, "Maps", "map.json");
         NavMap map;
 
@@ -22,6 +19,11 @@ internal static class Program
             return;
         }
 
-        new Matchmaker(new DevAuthenticator(), matchSize, map).Run();
+        if (map.Towers.Count == 0)
+        {
+            Console.WriteLine("Warning: this map has no towers. If it should, run MiniMOBA > Bake Walkable Map in Unity again.");
+        }
+
+        new Matchmaker(new DevAuthenticator(), map).Run();
     }
 }

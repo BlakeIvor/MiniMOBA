@@ -20,6 +20,8 @@ public class PositionInterpolator
 
     public bool HasPosition => snapshots.Count > 0;
 
+    public void Clear() => snapshots.Clear();
+
     public void Add(float x, float y, float timeMs)
     {
         if (snapshots.Count > 0)

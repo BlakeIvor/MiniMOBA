@@ -1,34 +1,42 @@
+using MobaShared;
 using UnityEngine;
 
-public class PlayerController : MonoBehaviour
+public class PlayerController : UnitController
 {
-    public int playerID;
-
     private readonly PositionInterpolator interpolator = new PositionInterpolator();
 
-    private void Awake()
+    public override float Radius => Sprite.bounds.extents.x;
+
+    public void Initialize(int id, Team team, bool isLocal)
     {
-        GetComponent<SpriteRenderer>().color = Random.ColorHSV(); // Assign a random color to the player sprite
+        SetIdentity(id, team);
+        name = $"Player {id} ({team})";
+        Sprite.color = TeamColors.Get(team);
+        GetComponent<PlayerInputHandler>().enabled = isLocal; // Otherwise every player object would send our clicks
     }
 
-    private void OnDestroy()
+    /// <summary>Appears at a position at once, without sliding there from the old one.</summary>
+    public void Spawn(float x, float y, float serverTimeMs)
     {
-        if (GameController.Instance != null)
-        {
-            GameController.Instance.RemovePlayer(this);
-        }
+        interpolator.Clear();
+        interpolator.Add(x, y, serverTimeMs);
+        transform.position = new Vector2(x, y);
+        IsAlive = true;
+        SetVisible(true);
+    }
+
+    /// <summary>Hides the player until the server respawns it.</summary>
+    public override void Die()
+    {
+        IsAlive = false;
+        SetVisible(false);
     }
 
     /// <summary>
-    /// Queues a server position. The first one is applied at once; later ones are blended in Update.
+    /// Queues a server position, which Update blends towards.
     /// </summary>
     public void MovePlayer(float x, float y, float serverTimeMs)
     {
-        if (!interpolator.HasPosition)
-        {
-            transform.position = new Vector2(x, y);
-        }
-
         interpolator.Add(x, y, serverTimeMs);
     }
 
@@ -43,9 +51,9 @@ public class PlayerController : MonoBehaviour
         transform.position = new Vector2(x, y);
     }
 
-    public void SetPlayerId(int newPlayerId)
+    private void SetVisible(bool visible)
     {
-        // Implementation for setting the player's ID
-        playerID = newPlayerId;
+        Sprite.enabled = visible;
+        Bars.SetVisible(visible);
     }
 }

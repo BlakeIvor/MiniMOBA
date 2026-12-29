@@ -11,6 +11,8 @@ GameObject:
   - component: {fileID: 964699348574708608}
   - component: {fileID: 2271371993208874869}
   - component: {fileID: 8287770412176431958}
+  - component: {fileID: 3174520968813307421}
+  - component: {fileID: 6620913475528841907}
   m_Layer: 0
   m_Name: Tower
   m_TagString: Untagged
@@ -130,6 +132,42 @@ CircleCollider2D:
   m_CompositeOrder: 0
   m_Offset: {x: 0, y: 0}
   m_Radius: 0.5
+--- !u!114 &3174520968813307421
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1214207403578275299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2867b12a7ee4494daab281b9eda286f5, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::OverheadBars
+  heightAboveUnit: 3
+  barSize: {x: 4, y: 0.4}
+  gap: 0.03
+  showMana: 0
+  healthColor: {r: 0.2, g: 0.7, b: 0.25, a: 1}
+  manaColor: {r: 0.2, g: 0.45, b: 0.95, a: 1}
+  backgroundColor: {r: 0.1, g: 0.1, b: 0.1, a: 0.85}
+--- !u!114 &6620913475528841907
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1214207403578275299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 52ebf0a42ce640d5b369326d05e983b3, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::TowerController
+  turretParts:
+  - {fileID: 4700429866847054215}
+  - {fileID: 590959445697871179}
+  turnSpeed: 720
+  destroyedColor: {r: 0.3, g: 0.3, b: 0.3, a: 1}
 --- !u!1 &4563985461488700912
 GameObject:
   m_ObjectHideFlags: 0
