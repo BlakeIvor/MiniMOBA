@@ -20,6 +20,8 @@ public class TowerController : UnitController
     private UnitController target;
     private float stopAimingAt;
 
+    protected override float FacingAngle => angle;
+
     // Read by the bake too, which runs without Awake
     public override float Radius => GetComponent<CircleCollider2D>().radius * transform.lossyScale.x;
 

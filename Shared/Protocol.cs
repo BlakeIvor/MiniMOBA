@@ -5,7 +5,7 @@ namespace MobaShared
         RegisterRequest = 0,     // client -> match
         RegisterAcknowledge = 1, // match -> client: player id
         PlayerSpawn = 2,         // match -> client: player id, name, team, x, y, server time. Also sent on respawn
-        PlayerMovement = 3,      // client -> match: player id, x, y. match -> client: player id, x, y, server time
+        PlayerMovement = 3,      // client -> match: player id, x, y
         MatchStarted = 4,        // match -> client
         LoginRequest = 5,        // client -> matchmaker: username, password
         LoginFailed = 6,         // matchmaker -> client: reason
@@ -17,7 +17,9 @@ namespace MobaShared
         PlayerLeft = 12,         // match -> client: player id
         AttackUnit = 13,         // client -> match: target unit id
         TowerSpawn = 14,         // match -> client: unit id, team, x, y
-        ProjectileFired = 15     // match -> client: attacker unit id, target unit id, travel ms
+        ProjectileFired = 15,    // match -> client: attacker unit id, target unit id, travel ms
+        MinionSpawn = 16,        // match -> client: unit id, wave group index, team, x, y, server time
+        UnitsMoved = 17          // match -> client: server time, unit count, then unit id, x, y each
     }
 
     public enum Team : byte

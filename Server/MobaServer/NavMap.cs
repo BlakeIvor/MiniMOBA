@@ -30,8 +30,15 @@ public sealed class NavMap
 
     public IReadOnlyList<TowerData> Towers { get; }
 
+    public NetVector2 Center { get; }
+
+    /// <summary>Where each team's waves appear: the middle of its spawn points.</summary>
+    public IReadOnlyDictionary<Team, NetVector2> WaveSpawns { get; }
+
     private NavMap(DtNavMesh mesh, RcVec3f size, MapData data)
     {
+        mesh.ComputeBounds(out RcVec3f min, out RcVec3f max);
+        Center = new NetVector2((min.X + max.X) / 2f, (min.Z + max.Z) / 2f);
         Towers = data.towers;
         Mesh = mesh;
         Size = size;
@@ -42,6 +49,9 @@ public sealed class NavMap
             [Team.Red] = ToSpawnPoints(data.redSpawns, Team.Red, pathfinder),
             [Team.Blue] = ToSpawnPoints(data.blueSpawns, Team.Blue, pathfinder)
         };
+        WaveSpawns = Spawns.ToDictionary(
+            team => team.Key,
+            team => pathfinder.GetNearestWalkable(new NetVector2(team.Value.Average(p => p.X), team.Value.Average(p => p.Y))));
     }
 
     public static NavMap Load(string path)

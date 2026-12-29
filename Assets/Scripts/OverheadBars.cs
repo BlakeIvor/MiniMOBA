@@ -35,7 +35,7 @@ public class OverheadBars : MonoBehaviour
     {
         root = new GameObject("OverheadBars", typeof(Canvas));
         root.transform.SetParent(transform, false);
-        root.transform.SetPositionAndRotation(transform.position + Vector3.up * heightAboveUnit, Quaternion.identity);
+        KeepUpright();
         Vector3 unitScale = transform.lossyScale;
         root.transform.localScale = new Vector3(1f / unitScale.x, 1f / unitScale.y, 1f / unitScale.z) / PixelsPerUnit;
 
@@ -50,6 +50,14 @@ public class OverheadBars : MonoBehaviour
         {
             mana = CreateBar("Mana", -offset, manaColor);
         }
+    }
+
+    // Units may turn, but their bars stay level above them
+    private void LateUpdate() => KeepUpright();
+
+    private void KeepUpright()
+    {
+        root.transform.SetPositionAndRotation(transform.position + Vector3.up * heightAboveUnit, Quaternion.identity);
     }
 
     public void SetHealth(int current, int max) => SetBar(health, current, max);

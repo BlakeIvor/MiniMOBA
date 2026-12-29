@@ -1,7 +1,7 @@
 using MobaShared;
 
 /// <summary>
-/// A tower. Stands still and attacks enemy players that come close. Does not respawn.
+/// A tower. Stands still and attacks enemy players and minions that come close. Does not respawn.
 /// </summary>
 public sealed class Tower : Unit
 {
@@ -15,14 +15,14 @@ public sealed class Tower : Unit
         Health = MaxHealth;
     }
 
-    /// <summary>Stays on the same player while possible, otherwise picks the closest one in range.</summary>
-    public void ChooseTarget(IEnumerable<Unit> candidates)
+    /// <summary>Stays on the same unit while possible, otherwise picks the closest one in range.</summary>
+    public void ChooseTarget(IEnumerable<Unit> units)
     {
         if (AttackTarget != null && CanAttack(AttackTarget) && IsInRange(AttackTarget))
         {
             return;
         }
 
-        AttackTarget = candidates.Where(unit => CanAttack(unit) && IsInRange(unit)).MinBy(DistanceTo);
+        AttackTarget = FindClosestInRange(units);
     }
 }

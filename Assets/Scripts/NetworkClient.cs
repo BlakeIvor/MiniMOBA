@@ -119,8 +119,11 @@ public class NetworkClient : MonoBehaviour
                 case MessageType.PlayerSpawn:
                     HandlePlayerSpawnMessage(dataReader);
                     break;
-                case MessageType.PlayerMovement:
-                    HandleLocationMessage(dataReader);
+                case MessageType.UnitsMoved:
+                    HandleUnitsMovedMessage(dataReader);
+                    break;
+                case MessageType.MinionSpawn:
+                    HandleMinionSpawnMessage(dataReader);
                     break;
                 case MessageType.LobbyState:
                     HandleLobbyStateMessage(dataReader);
@@ -255,10 +258,7 @@ public class NetworkClient : MonoBehaviour
 
     private void HandleUnitDiedMessage(NetDataReader dataReader)
     {
-        if (TryGetUnit(dataReader.GetInt(), out UnitController unit))
-        {
-            unit.Die();
-        }
+        GameController.Instance?.KillUnit(dataReader.GetInt());
     }
 
     private void HandleTowerSpawnMessage(NetDataReader dataReader)
@@ -295,33 +295,36 @@ public class NetworkClient : MonoBehaviour
         return GameController.Instance != null && GameController.Instance.TryGetUnitById(unitId, out unit);
     }
 
-    private void HandleLocationMessage(NetDataReader dataReader)
+    private void HandleUnitsMovedMessage(NetDataReader dataReader)
     {
-        int requiredBytes = sizeof(int) + sizeof(float) + sizeof(float) + sizeof(int);
-        if (dataReader.AvailableBytes < requiredBytes)
-        {
-            Debug.LogWarning("Received malformed location packet.");
-            return;
-        }
+        int serverTimeMs = dataReader.GetInt();
+        int count = dataReader.GetInt();
+        UpdateServerClock(serverTimeMs);
 
-        int playerId = dataReader.GetInt();
+        for (int i = 0; i < count; i++)
+        {
+            int unitId = dataReader.GetInt();
+            float x = dataReader.GetFloat();
+            float y = dataReader.GetFloat();
+
+            if (TryGetUnit(unitId, out UnitController unit) && unit is MobileUnitController mobileUnit)
+            {
+                mobileUnit.MoveTo(x, y, serverTimeMs);
+            }
+        }
+    }
+
+    private void HandleMinionSpawnMessage(NetDataReader dataReader)
+    {
+        int minionId = dataReader.GetInt();
+        int groupIndex = dataReader.GetInt();
+        Team team = (Team)dataReader.GetByte();
         float x = dataReader.GetFloat();
         float y = dataReader.GetFloat();
         int serverTimeMs = dataReader.GetInt();
         UpdateServerClock(serverTimeMs);
 
-        if (GameController.Instance == null)
-        {
-            return;
-        }
-
-        if (GameController.Instance.TryGetPlayerById(playerId, out PlayerController player))
-        {
-            player.MovePlayer(x, y, serverTimeMs);
-            return;
-        }
-
-        Debug.LogWarning($"Location update for unknown player {playerId}.");
+        GameController.Instance?.SpawnMinion(minionId, groupIndex, team, x, y, serverTimeMs);
     }
 
     private void UpdateServerClock(int serverTimeMs)
