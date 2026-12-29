@@ -7,8 +7,8 @@ using UnityEngine;
 [RequireComponent(typeof(OverheadBars))]
 public abstract class UnitController : MonoBehaviour
 {
-    [Tooltip("Where projectiles come out. Use a child object at the tip of the weapon; on towers, a child of a turret part so that it turns along. Left empty = the unit's center.")]
-    [SerializeField] private Transform projectileSpawnPoint;
+    [Tooltip("Where projectiles come out. Use a child object at the tip of the weapon. Left empty = the unit's center.")]
+    [SerializeField] protected Transform projectileSpawnPoint;
 
     public int Id { get; private set; }
     public Team Team { get; private set; }

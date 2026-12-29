@@ -34,6 +34,11 @@ public class TowerController : UnitController
         {
             partDistances[i] = Vector2.Distance(turretParts[i].position, transform.position);
         }
+
+        if (projectileSpawnPoint != null && projectileSpawnPoint.parent == transform && turretParts.Length > 0)
+        {
+            projectileSpawnPoint.SetParent(turretParts[0], true); // So that it turns with the barrel
+        }
     }
 
     private void Start()
