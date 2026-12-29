@@ -15,7 +15,6 @@ public class NetworkClient : MonoBehaviour
 
     private IPAddress serverAddress;
     private int localPlayerId = -1;
-    private readonly List<int> pendingSpawnPlayerIds = new List<int>();
 
     public bool IsRegistered => localPlayerId >= 0;
     public int LocalPlayerId => localPlayerId;
@@ -123,8 +122,20 @@ public class NetworkClient : MonoBehaviour
                 case MessageType.PlayerMovement:
                     HandleLocationMessage(dataReader);
                     break;
-                case MessageType.GameStateUpdate:
-                    HandleGameStateMessage(dataReader);
+                case MessageType.LobbyState:
+                    HandleLobbyStateMessage(dataReader);
+                    break;
+                case MessageType.MatchStarted:
+                    GameController.Instance?.StartGame();
+                    break;
+                case MessageType.PlayerStats:
+                    HandlePlayerStatsMessage(dataReader);
+                    break;
+                case MessageType.PlayerDied:
+                    HandlePlayerDiedMessage(dataReader);
+                    break;
+                case MessageType.PlayerLeft:
+                    HandlePlayerLeftMessage(dataReader);
                     break;
                 case MessageType.LoginFailed:
                     Debug.LogError($"Login failed: {dataReader.GetString()}");
@@ -145,7 +156,6 @@ public class NetworkClient : MonoBehaviour
     private void Update()
     {
         netManager?.PollEvents();
-        ProcessPendingSpawns();
     }
 
     private void ConnectToServer()
@@ -176,7 +186,7 @@ public class NetworkClient : MonoBehaviour
         writer.Put(username);
         writer.Put(password);
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
-        Debug.Log($"Login sent for {username}. Waiting for a match.");
+        Debug.Log($"Login sent for {username}. Waiting for a lobby.");
     }
 
     private void HandleMatchFoundMessage(NetPeer matchmaker, NetDataReader dataReader)
@@ -203,21 +213,59 @@ public class NetworkClient : MonoBehaviour
         Debug.Log("Client registration sent.");
     }
 
-    private void HandleGameStateMessage(NetDataReader dataReader)
+    private void HandleLobbyStateMessage(NetDataReader dataReader)
     {
-        if (dataReader.AvailableBytes < sizeof(int))
+        int countdownMs = dataReader.GetInt();
+        int count = dataReader.GetByte();
+        var players = new List<LobbyPlayer>(count);
+
+        for (int i = 0; i < count; i++)
         {
-            Debug.LogWarning("Received malformed game state packet.");
-            return;
+            players.Add(new LobbyPlayer
+            {
+                Id = dataReader.GetInt(),
+                Name = dataReader.GetString(),
+                Team = (Team)dataReader.GetByte(),
+                Ready = dataReader.GetBool()
+            });
         }
 
-        int gameState = dataReader.GetInt();
-        Debug.Log($"Received game state update from server: {gameState}");
+        GameController.Instance?.ShowLobby(players, localPlayerId, countdownMs);
+    }
 
-        if (gameState == 0 && GameController.Instance != null)
+    private void HandlePlayerStatsMessage(NetDataReader dataReader)
+    {
+        int playerId = dataReader.GetInt();
+        int health = dataReader.GetInt();
+        int maxHealth = dataReader.GetInt();
+        int mana = dataReader.GetInt();
+        int maxMana = dataReader.GetInt();
+
+        if (TryGetPlayer(playerId, out PlayerController player))
         {
-            GameController.Instance.StartGame();
+            player.SetStats(health, maxHealth, mana, maxMana);
         }
+    }
+
+    private void HandlePlayerDiedMessage(NetDataReader dataReader)
+    {
+        if (TryGetPlayer(dataReader.GetInt(), out PlayerController player))
+        {
+            player.Die();
+        }
+    }
+
+    private void HandlePlayerLeftMessage(NetDataReader dataReader)
+    {
+        int playerId = dataReader.GetInt();
+        GameController.Instance?.RemovePlayer(playerId);
+        Debug.Log($"Player {playerId} left.");
+    }
+
+    private static bool TryGetPlayer(int playerId, out PlayerController player)
+    {
+        player = null;
+        return GameController.Instance != null && GameController.Instance.TryGetPlayerById(playerId, out player);
     }
 
     private void HandleLocationMessage(NetDataReader dataReader)
@@ -260,14 +308,16 @@ public class NetworkClient : MonoBehaviour
 
     private void HandlePlayerSpawnMessage(NetDataReader dataReader)
     {
-        if (dataReader.AvailableBytes < sizeof(int))
-        {
-            Debug.LogWarning("Received malformed player spawn packet.");
-            return;
-        }
+        int playerId = dataReader.GetInt();
+        string playerName = dataReader.GetString();
+        Team team = (Team)dataReader.GetByte();
+        float x = dataReader.GetFloat();
+        float y = dataReader.GetFloat();
+        int serverTimeMs = dataReader.GetInt();
+        UpdateServerClock(serverTimeMs);
 
-        int newPlayerId = dataReader.GetInt();
-        QueueOrSpawnPlayer(newPlayerId);
+        GameController.Instance?.SpawnPlayer(playerId, team, playerId == localPlayerId, x, y, serverTimeMs);
+        Debug.Log($"{playerName} spawned on team {team}.");
     }
 
     private void HandleRegisterAcknowledgeMessage(NetDataReader dataReader)
@@ -277,44 +327,11 @@ public class NetworkClient : MonoBehaviour
             localPlayerId = dataReader.GetInt();
             hasServerClock = false; // Each match has its own clock
             Debug.Log($"Registration acknowledged. Local player ID: {localPlayerId}");
-            QueueOrSpawnPlayer(localPlayerId);
         }
         else
         {
             Debug.Log("Registration acknowledged without player ID payload.");
         }
-    }
-
-    private void QueueOrSpawnPlayer(int playerId)
-    {
-        if (GameController.Instance == null)
-        {
-            if (!pendingSpawnPlayerIds.Contains(playerId))
-            {
-                pendingSpawnPlayerIds.Add(playerId);
-            }
-
-            return;
-        }
-
-        GameController.Instance.SpawnPlayer(playerId);
-        Debug.Log($"Player spawned with client ID: {playerId}");
-    }
-
-    private void ProcessPendingSpawns()
-    {
-        if (GameController.Instance == null || pendingSpawnPlayerIds.Count == 0)
-        {
-            return;
-        }
-
-        for (int i = 0; i < pendingSpawnPlayerIds.Count; i++)
-        {
-            GameController.Instance.SpawnPlayer(pendingSpawnPlayerIds[i]);
-            Debug.Log($"Processed deferred spawn for player ID: {pendingSpawnPlayerIds[i]}");
-        }
-
-        pendingSpawnPlayerIds.Clear();
     }
 
     private bool IsConnected()
@@ -343,16 +360,28 @@ public class NetworkClient : MonoBehaviour
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
-    public void UpdateGameState(int gameState)
+    public void SetReady(bool ready)
     {
-        if (!IsConnected())
+        if (!IsConnected() || !IsRegistered)
         {
             return;
         }
 
         NetDataWriter writer = new NetDataWriter();
-        writer.Put((byte)MessageType.GameStateUpdate);
-        writer.Put(gameState);
+        writer.Put((byte)MessageType.SetReady);
+        writer.Put(ready);
+        serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
+    }
+
+    public void SendDebugHurtSelf()
+    {
+        if (!IsConnected() || !IsRegistered)
+        {
+            return;
+        }
+
+        NetDataWriter writer = new NetDataWriter();
+        writer.Put((byte)MessageType.DebugHurtSelf);
         serverPeer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 }

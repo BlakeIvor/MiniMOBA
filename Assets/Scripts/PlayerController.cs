@@ -1,34 +1,52 @@
+using MobaShared;
 using UnityEngine;
 
+[RequireComponent(typeof(OverheadBars))]
 public class PlayerController : MonoBehaviour
 {
     public int playerID;
 
     private readonly PositionInterpolator interpolator = new PositionInterpolator();
+    private SpriteRenderer sprite;
+    private OverheadBars bars;
 
     private void Awake()
     {
-        GetComponent<SpriteRenderer>().color = Random.ColorHSV(); // Assign a random color to the player sprite
+        sprite = GetComponent<SpriteRenderer>();
+        bars = GetComponent<OverheadBars>();
     }
 
-    private void OnDestroy()
+    public void Initialize(int id, Team team, bool isLocal)
     {
-        if (GameController.Instance != null)
-        {
-            GameController.Instance.RemovePlayer(this);
-        }
+        playerID = id;
+        name = $"Player {id} ({team})";
+        sprite.color = TeamColors.Get(team);
+        GetComponent<PlayerInputHandler>().enabled = isLocal; // Otherwise every player object would send our clicks
+    }
+
+    /// <summary>Appears at a position at once, without sliding there from the old one.</summary>
+    public void Spawn(float x, float y, float serverTimeMs)
+    {
+        interpolator.Clear();
+        interpolator.Add(x, y, serverTimeMs);
+        transform.position = new Vector2(x, y);
+        SetVisible(true);
+    }
+
+    /// <summary>Hides the player until the server respawns it.</summary>
+    public void Die() => SetVisible(false);
+
+    public void SetStats(int health, int maxHealth, int mana, int maxMana)
+    {
+        bars.SetHealth(health, maxHealth);
+        bars.SetMana(mana, maxMana);
     }
 
     /// <summary>
-    /// Queues a server position. The first one is applied at once; later ones are blended in Update.
+    /// Queues a server position, which Update blends towards.
     /// </summary>
     public void MovePlayer(float x, float y, float serverTimeMs)
     {
-        if (!interpolator.HasPosition)
-        {
-            transform.position = new Vector2(x, y);
-        }
-
         interpolator.Add(x, y, serverTimeMs);
     }
 
@@ -43,9 +61,9 @@ public class PlayerController : MonoBehaviour
         transform.position = new Vector2(x, y);
     }
 
-    public void SetPlayerId(int newPlayerId)
+    private void SetVisible(bool visible)
     {
-        // Implementation for setting the player's ID
-        playerID = newPlayerId;
+        sprite.enabled = visible;
+        bars.SetVisible(visible);
     }
 }

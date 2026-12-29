@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 3212342980946295965}
   - component: {fileID: 1775783816440342354}
   - component: {fileID: 8073682491835257083}
+  - component: {fileID: 4417260938515527301}
   m_Layer: 0
   m_Name: DefaultPlayer
   m_TagString: Untagged
@@ -81,7 +82,7 @@ SpriteRenderer:
   m_GlobalIlluminationMeshLod: 0
   m_SortingLayerID: 0
   m_SortingLayer: 0
-  m_SortingOrder: 0
+  m_SortingOrder: 10
   m_MaskInteraction: 0
   m_Sprite: {fileID: -2413806693520163455, guid: a86470a33a6bf42c4b3595704624658b, type: 3}
   m_Color: {r: 0.2136477, g: 0.20974718, b: 0.335849, a: 1}
@@ -105,7 +106,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 25d39188e2ba8de45839e07e42856dd7, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerController
-  playerTransform: {fileID: 3979331047670714775}
+  playerID: 0
 --- !u!114 &8073682491835257083
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -118,3 +119,21 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 77126b53b5f5952428ea6e2b6b6aa2d0, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerInputHandler
+--- !u!114 &4417260938515527301
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5857821810595944540}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2867b12a7ee4494daab281b9eda286f5, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::OverheadBars
+  heightAboveUnit: 0.95
+  barSize: {x: 1.5, y: 0.2}
+  gap: 0.03
+  healthColor: {r: 0.2, g: 0.7, b: 0.25, a: 1}
+  manaColor: {r: 0.2, g: 0.45, b: 0.95, a: 1}
+  backgroundColor: {r: 0.1, g: 0.1, b: 0.1, a: 0.85}

@@ -1,13 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using MobaShared;
 
 /// <summary>
-/// The global server: authenticates clients, queues them, and spawns a GameServer per match.
+/// The global server: authenticates clients and sends each to a match lobby, starting matches as needed.
 /// </summary>
 public sealed class Matchmaker
 {
@@ -17,17 +16,15 @@ public sealed class Matchmaker
     private const int LastGamePort = 9060;
 
     private readonly IAuthenticator authenticator;
-    private readonly int matchSize;
     private readonly NavMap map;
 
     private readonly Dictionary<NetPeer, string> authenticated = new();
     private readonly List<NetPeer> queue = new();
     private readonly Dictionary<int, GameServer> matches = new(); // keyed by port
 
-    public Matchmaker(IAuthenticator authenticator, int matchSize, NavMap map)
+    public Matchmaker(IAuthenticator authenticator, NavMap map)
     {
         this.authenticator = authenticator;
-        this.matchSize = matchSize;
         this.map = map;
     }
 
@@ -65,13 +62,13 @@ public sealed class Matchmaker
             return;
         }
 
-        Console.WriteLine($"Matchmaker running on port {Port}, {matchSize} player(s) per match.");
+        Console.WriteLine($"Matchmaker running on port {Port}.");
 
         while (true)
         {
             server.PollEvents();
             RemoveFinishedMatches();
-            TryCreateMatch();
+            PlaceQueuedPlayers();
             Thread.Sleep(15);
         }
     }
@@ -99,7 +96,7 @@ public sealed class Matchmaker
 
         authenticated[peer] = username;
         queue.Add(peer);
-        Console.WriteLine($"{username} authenticated. Queue: {queue.Count}/{matchSize}");
+        Console.WriteLine($"{username} authenticated.");
     }
 
     private static void Reject(NetPeer peer, string reason)
@@ -110,54 +107,58 @@ public sealed class Matchmaker
         peer.Send(writer, DeliveryMethod.ReliableOrdered);
     }
 
-    private void TryCreateMatch()
+    /// <summary>Sends queued players to an open lobby, starting new ones as needed.</summary>
+    private void PlaceQueuedPlayers()
     {
-        if (queue.Count < matchSize)
+        while (queue.Count > 0)
         {
-            return;
+            NetPeer player = queue[0];
+
+            if (!TryReserveSlot(authenticated[player], out int port, out string ticket))
+            {
+                return; // Every port is busy: players stay queued until a match ends.
+            }
+
+            queue.RemoveAt(0);
+
+            // The client disconnects itself once it has read this.
+            var writer = new NetDataWriter();
+            writer.Put((byte)MessageType.MatchFound);
+            writer.Put(port);
+            writer.Put(ticket);
+            player.Send(writer, DeliveryMethod.ReliableOrdered);
+        }
+    }
+
+    private bool TryReserveSlot(string username, out int port, out string ticket)
+    {
+        foreach (var entry in matches)
+        {
+            if (entry.Value.TryReserveSlot(username, out ticket))
+            {
+                port = entry.Key;
+                return true;
+            }
         }
 
-        for (int port = FirstGamePort; port <= LastGamePort; port++)
+        for (port = FirstGamePort; port <= LastGamePort; port++)
         {
             if (matches.ContainsKey(port))
             {
                 continue;
             }
 
-            List<NetPeer> players = queue.GetRange(0, matchSize);
-            var tickets = new Dictionary<string, string>(); // ticket -> username
-            var ticketByPeer = new Dictionary<NetPeer, string>();
-
-            foreach (NetPeer player in players)
+            // Reserve first: a match with nobody on the way closes itself.
+            var match = new GameServer(port, map);
+            if (match.TryReserveSlot(username, out ticket) && match.Start())
             {
-                string ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-                tickets[ticket] = authenticated[player];
-                ticketByPeer[player] = ticket;
+                matches[port] = match;
+                return true;
             }
-
-            var match = new GameServer(port, tickets, map);
-            if (!match.Start())
-            {
-                Console.WriteLine($"Could not open game port {port}, trying the next one.");
-                continue;
-            }
-
-            matches[port] = match;
-            queue.RemoveRange(0, matchSize);
-
-            // The client disconnects itself once it has read this.
-            foreach (NetPeer player in players)
-            {
-                var writer = new NetDataWriter();
-                writer.Put((byte)MessageType.MatchFound);
-                writer.Put(port);
-                writer.Put(ticketByPeer[player]);
-                player.Send(writer, DeliveryMethod.ReliableOrdered);
-            }
-
-            return;
         }
-        // No free port: players stay queued until a match ends.
+
+        ticket = "";
+        return false;
     }
 
     private void RemoveFinishedMatches()

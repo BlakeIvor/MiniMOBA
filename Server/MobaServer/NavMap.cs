@@ -14,6 +14,10 @@ public sealed class NavMap
     private const float CellSize = 0.05f; // Smaller follows walls more closely but builds slower on big maps
     private const float AgentHeight = 2f;
     private const float AgentMaxClimb = 0.5f;
+
+    // Obstacles hang over the ground like a ceiling too low to walk under. Recast then blocks the ground
+    // below and keeps players the agent radius away from it, just like it does for map edges.
+    private const float ObstacleHeight = 1f;
     private const int VertsPerPoly = 6;
 
     public DtNavMesh Mesh { get; }
@@ -21,10 +25,20 @@ public sealed class NavMap
     /// <summary>Search range that covers the whole map from anywhere inside it.</summary>
     public RcVec3f Size { get; }
 
-    private NavMap(DtNavMesh mesh, RcVec3f size)
+    /// <summary>Spawn points by team, moved onto walkable ground.</summary>
+    public IReadOnlyDictionary<Team, NetVector2[]> Spawns { get; }
+
+    private NavMap(DtNavMesh mesh, RcVec3f size, MapData data)
     {
         Mesh = mesh;
         Size = size;
+
+        var pathfinder = new Pathfinder(this);
+        Spawns = new Dictionary<Team, NetVector2[]>
+        {
+            [Team.Red] = ToSpawnPoints(data.redSpawns, Team.Red, pathfinder),
+            [Team.Blue] = ToSpawnPoints(data.blueSpawns, Team.Blue, pathfinder)
+        };
     }
 
     public static NavMap Load(string path)
@@ -42,7 +56,14 @@ public sealed class NavMap
 
     private static NavMap Build(MapData data)
     {
-        var geometry = new RcSampleInputGeomProvider(ToRecastVertices(data.vertices), FaceUp(data));
+        int groundVertexCount = data.vertices.Length / 2;
+        float[] vertices = ToRecastVertices(data.vertices, 0f)
+            .Concat(ToRecastVertices(data.obstacleVertices, ObstacleHeight))
+            .ToArray();
+        int[] triangles = Orient(data.vertices, data.triangles, faceUp: true)
+            .Concat(Orient(data.obstacleVertices, data.obstacleTriangles, faceUp: false).Select(index => index + groundVertexCount))
+            .ToArray();
+        var geometry = new RcSampleInputGeomProvider(vertices, triangles);
 
         var config = new RcConfig(
             RcPartition.WATERSHED, CellSize, CellSize,
@@ -50,7 +71,7 @@ public sealed class NavMap
             regionMinSize: 8, regionMergeSize: 20,
             edgeMaxLen: 12f, edgeMaxError: 1f, VertsPerPoly,
             detailSampleDist: 0f, detailSampleMaxError: 0f,
-            filterLowHangingObstacles: false, filterLedgeSpans: false, filterWalkableLowHeightSpans: false,
+            filterLowHangingObstacles: false, filterLedgeSpans: false, filterWalkableLowHeightSpans: true,
             new RcAreaModification(1), buildMeshDetail: false);
 
         RcVec3f min = geometry.GetMeshBoundsMin();
@@ -89,33 +110,49 @@ public sealed class NavMap
             throw new InvalidDataException("Could not build a navmesh from the map.");
         }
 
-        return new NavMap(mesh, new RcVec3f(max.X - min.X + 1f, AgentHeight, max.Z - min.Z + 1f));
+        return new NavMap(mesh, new RcVec3f(max.X - min.X + 1f, AgentHeight, max.Z - min.Z + 1f), data);
     }
 
-    private static float[] ToRecastVertices(float[] vertices)
+    private static NetVector2[] ToSpawnPoints(float[] positions, Team team, Pathfinder pathfinder)
+    {
+        if (positions.Length / 2 < MatchRules.MaxPlayersPerTeam)
+        {
+            throw new InvalidDataException($"The map needs {MatchRules.MaxPlayersPerTeam} {team} spawn points, but has {positions.Length / 2}.");
+        }
+
+        var spawns = new NetVector2[positions.Length / 2];
+        for (int i = 0; i < spawns.Length; i++)
+        {
+            spawns[i] = pathfinder.GetNearestWalkable(new NetVector2(positions[i * 2], positions[i * 2 + 1]));
+        }
+
+        return spawns;
+    }
+
+    private static float[] ToRecastVertices(float[] vertices, float height)
     {
         var result = new float[vertices.Length / 2 * 3];
         for (int i = 0; i < vertices.Length / 2; i++)
         {
             result[i * 3] = vertices[i * 2];
+            result[i * 3 + 1] = height;
             result[i * 3 + 2] = vertices[i * 2 + 1];
         }
 
         return result;
     }
 
-    /// <summary>Recast only treats upward-facing triangles as ground, so make them all wind the same way.</summary>
-    private static int[] FaceUp(MapData data)
+    /// <summary>Makes all triangles wind the same way. Recast only lets players stand on ones that face up.</summary>
+    private static int[] Orient(float[] v, int[] source, bool faceUp)
     {
-        var triangles = (int[])data.triangles.Clone();
-        float[] v = data.vertices;
+        var triangles = (int[])source.Clone();
 
         for (int i = 0; i < triangles.Length; i += 3)
         {
             int a = triangles[i] * 2, b = triangles[i + 1] * 2, c = triangles[i + 2] * 2;
             float cross = (v[b] - v[a]) * (v[c + 1] - v[a + 1]) - (v[b + 1] - v[a + 1]) * (v[c] - v[a]);
 
-            if (cross > 0)
+            if (cross > 0 == faceUp)
             {
                 (triangles[i + 1], triangles[i + 2]) = (triangles[i + 2], triangles[i + 1]);
             }
