@@ -1,5 +1,36 @@
 %YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
+--- !u!1 &3905606159836477113
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 8729860485438465658}
+  m_Layer: 0
+  m_Name: ProjectileSpawnPoint
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &8729860485438465658
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3905606159836477113}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0.491, y: -0.3, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 3979331047670714775}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &5857821810595944540
 GameObject:
   m_ObjectHideFlags: 0
@@ -32,7 +63,8 @@ Transform:
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
-  m_Children: []
+  m_Children:
+  - {fileID: 8729860485438465658}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!212 &3212342980946295965
@@ -84,8 +116,8 @@ SpriteRenderer:
   m_SortingLayer: 0
   m_SortingOrder: 10
   m_MaskInteraction: 0
-  m_Sprite: {fileID: -2413806693520163455, guid: a86470a33a6bf42c4b3595704624658b, type: 3}
-  m_Color: {r: 0.2136477, g: 0.20974718, b: 0.335849, a: 1}
+  m_Sprite: {fileID: 6909554729404306093, guid: d998c0b6cb3c1954482e2b49362cd90f, type: 3}
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
   m_FlipX: 0
   m_FlipY: 0
   m_DrawMode: 0
@@ -106,7 +138,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 25d39188e2ba8de45839e07e42856dd7, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerController
-  playerID: 0
+  projectileSpawnPoint: {fileID: 8729860485438465658}
+  artAngle: 0
+  keepUpright: 1
+  turnSpeed: 540
 --- !u!114 &8073682491835257083
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -134,6 +169,7 @@ MonoBehaviour:
   heightAboveUnit: 0.95
   barSize: {x: 1.5, y: 0.2}
   gap: 0.03
+  showMana: 1
   healthColor: {r: 0.2, g: 0.7, b: 0.25, a: 1}
   manaColor: {r: 0.2, g: 0.45, b: 0.95, a: 1}
   backgroundColor: {r: 0.1, g: 0.1, b: 0.1, a: 0.85}

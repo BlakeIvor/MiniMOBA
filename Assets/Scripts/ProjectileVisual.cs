@@ -14,7 +14,7 @@ public class ProjectileVisual : MonoBehaviour
     private float travelSeconds;
     private float elapsedSeconds;
 
-    public static void Launch(UnitController attacker, UnitController target, float travelSeconds, Material material)
+    public static void Launch(Vector2 start, UnitController target, float travelSeconds, Material material)
     {
         if (squareSprite == null)
         {
@@ -23,7 +23,7 @@ public class ProjectileVisual : MonoBehaviour
         }
 
         var projectileObject = new GameObject("Projectile");
-        projectileObject.transform.position = attacker.transform.position;
+        projectileObject.transform.position = start;
         projectileObject.transform.localScale = Vector3.one * Size;
 
         var sprite = projectileObject.AddComponent<SpriteRenderer>();
@@ -34,7 +34,7 @@ public class ProjectileVisual : MonoBehaviour
 
         var projectile = projectileObject.AddComponent<ProjectileVisual>();
         projectile.target = target;
-        projectile.start = attacker.transform.position;
+        projectile.start = start;
         projectile.travelSeconds = travelSeconds;
     }
 

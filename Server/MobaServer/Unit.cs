@@ -39,14 +39,22 @@ public abstract class Unit
 
     public bool CanAttack(Unit other) => other.IsAlive && other.Team != Team;
 
-    public float DistanceTo(Unit other)
+    public float DistanceTo(Unit other) => DistanceTo(other.CurrentPosition);
+
+    public float DistanceTo(NetVector2 position)
     {
-        return MathF.Sqrt(
-            MathF.Pow(other.CurrentPosition.X - CurrentPosition.X, 2) +
-            MathF.Pow(other.CurrentPosition.Y - CurrentPosition.Y, 2));
+        float x = position.X - CurrentPosition.X;
+        float y = position.Y - CurrentPosition.Y;
+        return MathF.Sqrt(x * x + y * y);
     }
 
     public bool IsInRange(Unit other) => DistanceTo(other) - Radius - other.Radius <= attack.Range;
+
+    /// <summary>The closest unit that can be attacked from here, or null.</summary>
+    protected Unit? FindClosestInRange(IEnumerable<Unit> units)
+    {
+        return units.Where(unit => CanAttack(unit) && IsInRange(unit)).MinBy(DistanceTo);
+    }
 
     /// <summary>
     /// Attacks if the last attack was long enough ago. The cooldown survives new commands and respawning,

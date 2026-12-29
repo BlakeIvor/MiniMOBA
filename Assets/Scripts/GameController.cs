@@ -16,8 +16,11 @@ public class GameController : MonoBehaviour
 
     [SerializeField] private PlayerController playerPrefab; // Reference to the default player prefab
 
-    private readonly Dictionary<int, UnitController> units = new Dictionary<int, UnitController>(); // Players and towers
+    private readonly Dictionary<int, UnitController> units = new Dictionary<int, UnitController>(); // Players, towers and minions
     private LobbyUI lobby;
+    private WaveManager waveManager;
+
+    public CommandMarkers CommandMarkers { get; private set; }
 
     private const float ClickMargin = 0.25f; // World units around a unit that still count as clicking it
 
@@ -30,8 +33,18 @@ public class GameController : MonoBehaviour
         }
 
         Instance = this;
+        waveManager = FindFirstObjectByType<WaveManager>();
+        CommandMarkers = FindOrAdd<CommandMarkers>();
+        FindOrAdd<Reticle>();
         lobby = startGameUI.AddComponent<LobbyUI>();
         lobby.Initialize(startGameButton);
+    }
+
+    /// <summary>Uses the one set up in the scene, or adds one with default settings.</summary>
+    private T FindOrAdd<T>() where T : Component
+    {
+        T existing = FindFirstObjectByType<T>();
+        return existing != null ? existing : gameObject.AddComponent<T>();
     }
 
     private void OnDestroy()
@@ -116,6 +129,35 @@ public class GameController : MonoBehaviour
         }
 
         player.Spawn(x, y, serverTimeMs);
+    }
+
+    public void SpawnMinion(int minionId, int groupIndex, Team team, float x, float y, float serverTimeMs)
+    {
+        if (waveManager == null || !waveManager.TryGetPrefab(groupIndex, out MinionController prefab))
+        {
+            Debug.LogError($"No prefab for wave group {groupIndex}. Check the scene's WaveManager, then export the waves and rebuild the server and client.");
+            return;
+        }
+
+        MinionController minion = Instantiate(prefab);
+        minion.name = $"{prefab.name} {minionId} ({team})";
+        minion.Initialize(minionId, team);
+        minion.Spawn(x, y, serverTimeMs);
+        units[minionId] = minion;
+    }
+
+    public void KillUnit(int unitId)
+    {
+        if (!TryGetUnitById(unitId, out UnitController unit))
+        {
+            return;
+        }
+
+        unit.Die();
+        if (unit is MinionController)
+        {
+            units.Remove(unitId); // Unlike players and towers, it is gone for good
+        }
     }
 
     public void RemovePlayer(int playerId)

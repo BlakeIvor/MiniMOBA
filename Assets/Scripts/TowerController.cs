@@ -20,6 +20,8 @@ public class TowerController : UnitController
     private UnitController target;
     private float stopAimingAt;
 
+    protected override float FacingAngle => angle;
+
     // Read by the bake too, which runs without Awake
     public override float Radius => GetComponent<CircleCollider2D>().radius * transform.lossyScale.x;
 
@@ -31,6 +33,11 @@ public class TowerController : UnitController
         for (int i = 0; i < turretParts.Length; i++)
         {
             partDistances[i] = Vector2.Distance(turretParts[i].position, transform.position);
+        }
+
+        if (projectileSpawnPoint != null && projectileSpawnPoint.parent == transform && turretParts.Length > 0)
+        {
+            projectileSpawnPoint.SetParent(turretParts[0], true); // So that it turns with the barrel
         }
     }
 

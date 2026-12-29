@@ -20,7 +20,11 @@ public sealed class GameServer
     private const int RespawnDelayMs = 10000;
     private const bool EnablePathLogging = true;
     private const int ChaseIntervalMs = 200; // How often the path to an attack target is recalculated
-    private const int FirstTowerId = 1000; // Far above any player id, since players and towers share one id space
+    private const float SeparationSpeed = 2f; // How fast overlapping minions push each other apart
+
+    // All units share one id space. Players count up from 1.
+    private const int FirstTowerId = 1000;
+    private const int FirstMinionId = 2000;
 
     private readonly int port;
     private readonly NavMap map;
@@ -34,10 +38,15 @@ public sealed class GameServer
     private readonly Dictionary<NetPeer, string> connectedNames = new(); // Everyone connected, registered or not
     private readonly Dictionary<NetPeer, PlayerData> players = new();
     private readonly List<Tower> towers;
+    private readonly List<Minion> minions = new(); // Living ones only
     private readonly List<Projectile> projectiles = new();
+    private readonly WaveData waves;
+    private readonly WaveSpawner waveSpawner;
 
     private Phase phase = Phase.Lobby;
     private int nextPlayerId = 1;
+    private int nextMinionId = FirstMinionId;
+    private int playingSinceMs;
     private int countdownEndsAtMs;
     private long startedAtMs;
 
@@ -46,12 +55,16 @@ public sealed class GameServer
 
     public bool IsFinished => !thread.IsAlive;
 
+    private IEnumerable<MobileUnit> MobileUnits => players.Values.Concat<MobileUnit>(minions);
+
     private int MatchTimeMs => (int)(Environment.TickCount64 - startedAtMs);
 
-    public GameServer(int port, NavMap map)
+    public GameServer(int port, NavMap map, WaveData waves)
     {
         this.port = port;
         this.map = map;
+        this.waves = waves;
+        waveSpawner = new WaveSpawner(waves);
         pathfinder = new Pathfinder(map);
         towers = map.Towers.Select((data, i) => new Tower(FirstTowerId + i, data)).ToList();
         server = new NetManager(listener);
@@ -94,9 +107,11 @@ public sealed class GameServer
                     if (phase == Phase.Playing)
                     {
                         RespawnPlayers();
+                        SpawnMinions();
                         UpdateTowers();
+                        UpdateMinions();
                         UpdatePlayerAttacks();
-                        MovePlayers(elapsedMs / 1000f);
+                        MoveUnits(elapsedMs / 1000f);
                     }
                     else
                     {
@@ -294,6 +309,7 @@ public sealed class GameServer
     private void StartMatch()
     {
         phase = Phase.Playing;
+        playingSinceMs = MatchTimeMs;
         Broadcast(Message(MessageType.MatchStarted));
 
         foreach (Tower tower in towers)
@@ -369,6 +385,29 @@ public sealed class GameServer
         }
     }
 
+    private void SpawnMinions()
+    {
+        foreach (int groupIndex in waveSpawner.TakeDueUnits(MatchTimeMs - playingSinceMs))
+        {
+            foreach (Team team in map.WaveSpawns.Keys)
+            {
+                var minion = new Minion(nextMinionId++, team, waves.groups[groupIndex]);
+                minion.Spawn(map.WaveSpawns[team]);
+                minions.Add(minion);
+
+                NetDataWriter writer = Message(MessageType.MinionSpawn);
+                writer.Put(minion.Id);
+                writer.Put(groupIndex);
+                writer.Put((byte)team);
+                writer.Put(minion.CurrentPosition.X);
+                writer.Put(minion.CurrentPosition.Y);
+                writer.Put(MatchTimeMs);
+                Broadcast(writer);
+                BroadcastStats(minion);
+            }
+        }
+    }
+
     // ---- Combat ----
 
     private void HandleAttackUnit(PlayerData player, NetPacketReader reader)
@@ -378,7 +417,7 @@ public sealed class GameServer
             return;
         }
 
-        Unit? target = players.Values.Concat<Unit>(towers).FirstOrDefault(unit => unit.Id == targetId);
+        Unit? target = MobileUnits.Concat<Unit>(towers).FirstOrDefault(unit => unit.Id == targetId);
         if (target == null || !player.CanAttack(target))
         {
             return;
@@ -399,7 +438,7 @@ public sealed class GameServer
                 continue;
             }
 
-            tower.ChooseTarget(players.Values);
+            tower.ChooseTarget(MobileUnits);
             if (tower.AttackTarget != null)
             {
                 TryAttack(tower, tower.AttackTarget);
@@ -407,33 +446,65 @@ public sealed class GameServer
         }
     }
 
-    /// <summary>Players with a target walk until it is in range, then keep attacking it.</summary>
+    private void UpdateMinions()
+    {
+        foreach (Minion minion in minions)
+        {
+            minion.ChooseTarget(MobileUnits, towers, map.Center);
+
+            if (minion.AttackTarget != null)
+            {
+                ChaseAndAttack(minion);
+            }
+            else if (MatchTimeMs >= minion.NextChaseAtMs)
+            {
+                // No enemy towers left: march on the enemy base
+                Team enemyTeam = minion.Team == Team.Red ? Team.Blue : Team.Red;
+                WalkTo(minion, map.WaveSpawns[enemyTeam]);
+            }
+        }
+    }
+
     private void UpdatePlayerAttacks()
     {
         foreach (PlayerData player in players.Values)
         {
-            if (!player.IsAlive || player.AttackTarget == null)
+            if (player.IsAlive)
             {
-                continue;
-            }
-
-            if (!player.CanAttack(player.AttackTarget))
-            {
-                player.AttackTarget = null;
-                player.Stop();
-            }
-            else if (player.IsInRange(player.AttackTarget))
-            {
-                player.Stop();
-                TryAttack(player, player.AttackTarget);
-            }
-            else if (MatchTimeMs >= player.NextChaseAtMs)
-            {
-                pathfinder.TryFindPath(player.CurrentPosition, GetApproachPoint(player, player.AttackTarget), player.Path);
-                player.StartPath();
-                player.NextChaseAtMs = MatchTimeMs + ChaseIntervalMs;
+                ChaseAndAttack(player);
             }
         }
+    }
+
+    /// <summary>Walks until the unit's target is in range, then keeps attacking it.</summary>
+    private void ChaseAndAttack(MobileUnit unit)
+    {
+        if (unit.AttackTarget == null)
+        {
+            return;
+        }
+
+        if (!unit.CanAttack(unit.AttackTarget))
+        {
+            unit.AttackTarget = null;
+            unit.Stop();
+        }
+        else if (unit.IsInRange(unit.AttackTarget))
+        {
+            unit.Stop();
+            TryAttack(unit, unit.AttackTarget);
+        }
+        else if (MatchTimeMs >= unit.NextChaseAtMs)
+        {
+            WalkTo(unit, GetApproachPoint(unit, unit.AttackTarget));
+        }
+    }
+
+    private void WalkTo(MobileUnit unit, NetVector2 goal)
+    {
+        pathfinder.TryFindPath(unit.CurrentPosition, goal, unit.Path);
+        unit.StartPath();
+        unit.NextChaseAtMs = MatchTimeMs + ChaseIntervalMs;
     }
 
     /// <summary>
@@ -506,6 +577,10 @@ public sealed class GameServer
             player.Stop();
             player.RespawnAtMs = MatchTimeMs + RespawnDelayMs;
         }
+        else if (unit is Minion minion)
+        {
+            minions.Remove(minion);
+        }
 
         NetDataWriter writer = Message(MessageType.UnitDied);
         writer.Put(unit.Id);
@@ -543,21 +618,61 @@ public sealed class GameServer
         }
     }
 
-    private void MovePlayers(float deltaTimeSeconds)
+    private void MoveUnits(float deltaTimeSeconds)
     {
-        foreach (PlayerData player in players.Values)
+        foreach (MobileUnit unit in MobileUnits)
         {
-            if (!player.MoveAlongPath(deltaTimeSeconds))
-            {
-                continue;
-            }
+            unit.MoveAlongPath(deltaTimeSeconds);
+        }
 
-            NetDataWriter writer = Message(MessageType.PlayerMovement);
-            writer.Put(player.Id);
-            writer.Put(player.CurrentPosition.X);
-            writer.Put(player.CurrentPosition.Y);
-            writer.Put(MatchTimeMs); // Lets clients space positions evenly
-            Broadcast(writer);
+        SeparateMinions(SeparationSpeed * deltaTimeSeconds);
+
+        List<MobileUnit> moved = MobileUnits.Where(unit => unit.TakeHasMoved()).ToList();
+        if (moved.Count == 0)
+        {
+            return;
+        }
+
+        NetDataWriter writer = Message(MessageType.UnitsMoved);
+        writer.Put(MatchTimeMs); // Lets clients space positions evenly
+        writer.Put(moved.Count);
+        foreach (MobileUnit unit in moved)
+        {
+            writer.Put(unit.Id);
+            writer.Put(unit.CurrentPosition.X);
+            writer.Put(unit.CurrentPosition.Y);
+        }
+
+        Broadcast(writer);
+    }
+
+    /// <summary>Pushes overlapping minions apart, so a wave does not end up looking like a single unit.</summary>
+    private void SeparateMinions(float maxPush)
+    {
+        for (int i = 0; i < minions.Count; i++)
+        {
+            for (int j = i + 1; j < minions.Count; j++)
+            {
+                Minion a = minions[i];
+                Minion b = minions[j];
+                float distance = a.DistanceTo(b);
+                float overlap = a.Radius + b.Radius - distance;
+                if (overlap <= 0.01f)
+                {
+                    continue;
+                }
+
+                float x = b.CurrentPosition.X - a.CurrentPosition.X;
+                float y = b.CurrentPosition.Y - a.CurrentPosition.Y;
+
+                // Units that walk in line would only be pushed back and forth, so also push sideways
+                float side = a.Id % 2 == 0 ? 0.5f : -0.5f;
+                (x, y) = distance > 0.001f ? ((x - y * side) / distance, (y + x * side) / distance) : (0f, side * 2f);
+
+                float push = Math.Min(overlap / 2f, maxPush);
+                a.MoveTo(pathfinder.GetNearestWalkable(new NetVector2(a.CurrentPosition.X - x * push, a.CurrentPosition.Y - y * push)));
+                b.MoveTo(pathfinder.GetNearestWalkable(new NetVector2(b.CurrentPosition.X + x * push, b.CurrentPosition.Y + y * push)));
+            }
         }
     }
 

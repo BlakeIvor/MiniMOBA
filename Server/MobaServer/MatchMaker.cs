@@ -17,15 +17,17 @@ public sealed class Matchmaker
 
     private readonly IAuthenticator authenticator;
     private readonly NavMap map;
+    private readonly WaveData waves;
 
     private readonly Dictionary<NetPeer, string> authenticated = new();
     private readonly List<NetPeer> queue = new();
     private readonly Dictionary<int, GameServer> matches = new(); // keyed by port
 
-    public Matchmaker(IAuthenticator authenticator, NavMap map)
+    public Matchmaker(IAuthenticator authenticator, NavMap map, WaveData waves)
     {
         this.authenticator = authenticator;
         this.map = map;
+        this.waves = waves;
     }
 
     public void Run()
@@ -149,7 +151,7 @@ public sealed class Matchmaker
             }
 
             // Reserve first: a match with nobody on the way closes itself.
-            var match = new GameServer(port, map);
+            var match = new GameServer(port, map, waves);
             if (match.TryReserveSlot(username, out ticket) && match.Start())
             {
                 matches[port] = match;
